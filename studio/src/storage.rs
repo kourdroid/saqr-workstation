@@ -136,7 +136,9 @@ fn pending(v: &View) -> Vec<&'static str> {
         .collect()
 }
 fn verdict(r: &Receipt) -> String {
-    let verb = if r.files == 0 {
+    let verb = if r.files == 0 && !r.complete {
+        "No removals recorded".into()
+    } else if r.files == 0 {
         "Nothing was removed".into()
     } else {
         format!(
@@ -164,26 +166,6 @@ fn refill(r: &Receipt) -> String {
     } else {
         format!("{} came back", size(r.refill))
     }
-}
-#[test]
-fn receipts_separate_removed_refilled_and_unknown() {
-    let mut r = Receipt {
-        files: 1,
-        bytes: 3 * GIB,
-        skipped: 2,
-        ..Default::default()
-    };
-    assert_eq!(verdict(&r), "1 file removed (3.0 GiB), 2 skipped, stopped early");
-    assert_eq!(refill(&r), "Refill not measured yet");
-    r.refill_at = 9;
-    assert_eq!(refill(&r), "None of it came back");
-    r.refill = GIB;
-    assert_eq!(refill(&r), "1.0 GiB came back");
-    r = Receipt {
-        complete: true,
-        ..Default::default()
-    };
-    assert_eq!((verdict(&r), refill(&r)), ("Nothing was removed".into(), String::new()));
 }
 impl Studio {
     fn receipts(&self) -> Div {
@@ -224,7 +206,11 @@ impl Studio {
                         format!(
                             "{}  ·  {}  ·  C: free space {} to {}",
                             ago(r.at),
-                            if r.automatic { "Automatic" } else { "You asked for it" },
+                            if r.automatic {
+                                "Automatic"
+                            } else {
+                                "You asked for it"
+                            },
                             size(r.before),
                             size(r.after)
                         ),
@@ -407,7 +393,11 @@ impl Studio {
         if v.error {
             box1=box1.child(text("I couldn’t finish or save the last storage action. Check the SAQR folder and available space.",14.,WARN));
         }
-        let waiting = if v.checked > 0 { pending(v) } else { Vec::new() };
+        let waiting = if v.checked > 0 {
+            pending(v)
+        } else {
+            Vec::new()
+        };
         let state = if v.held {
             self.data.status.insights.reason.clone()
         } else if !waiting.is_empty() {
@@ -430,7 +420,10 @@ impl Studio {
         };
         // Keep the controls below this status still when CPU pressure changes.
         let reason = &self.data.status.insights.reason;
-        let hint = if !v.held && !reason.is_empty() && waiting.is_empty() && (fresh || v.candidates() == 0)
+        let hint = if !v.held
+            && !reason.is_empty()
+            && waiting.is_empty()
+            && (fresh || v.candidates() == 0)
         {
             text(reason.clone(), 14., AMBER)
         } else {
@@ -473,5 +466,37 @@ impl Studio {
             .child(self.writes(ready, cx))
             .child(self.development(ready, cx))
             .child(watch(v))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{GIB, Receipt, refill, verdict};
+    #[test]
+    fn receipts_separate_removed_refilled_and_unknown() {
+        let mut r = Receipt {
+            files: 1,
+            bytes: 3 * GIB,
+            skipped: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            verdict(&r),
+            "1 file removed (3.0 GiB), 2 skipped, stopped early"
+        );
+        assert_eq!(refill(&r), "Refill not measured yet");
+        r.refill_at = 9;
+        assert_eq!(refill(&r), "None of it came back");
+        r.refill = GIB;
+        assert_eq!(refill(&r), "1.0 GiB came back");
+        r = Receipt {
+            complete: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            (verdict(&r), refill(&r)),
+            ("Nothing was removed".into(), String::new())
+        );
+        r.complete = false;
+        assert_eq!(verdict(&r), "No removals recorded, stopped early");
     }
 }

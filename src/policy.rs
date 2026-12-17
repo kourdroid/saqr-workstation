@@ -174,6 +174,15 @@ struct Lowered {
     entry: Entry,
     handle: OwnedHandle,
 }
+impl Lowered {
+    fn ready(&self) -> bool {
+        unsafe {
+            WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT
+                && GetProcessIdOfThread(self.handle.as_raw_handle()) == self.pid
+                && priority(&self.handle) == THREAD_PRIORITY_NORMAL
+        }
+    }
+}
 fn apply_lowered(
     dir: Option<&Path>,
     ledger: &[Entry],
@@ -186,20 +195,8 @@ fn apply_lowered(
     }
     let mut applied = Vec::new();
     for item in batch {
-        let handle = &item.handle;
-        unsafe {
-            if WaitForSingleObject(handle.as_raw_handle(), 0) != WAIT_TIMEOUT {
-                continue;
-            }
-            if GetProcessIdOfThread(handle.as_raw_handle()) != item.pid {
-                continue;
-            }
-            if priority(handle) != THREAD_PRIORITY_NORMAL {
-                continue;
-            }
-            if set(handle, THREAD_PRIORITY_BELOW_NORMAL) {
-                applied.push(item);
-            }
+        if item.ready() && set(&item.handle, THREAD_PRIORITY_BELOW_NORMAL) {
+            applied.push(item);
         }
     }
     Some(applied)
@@ -375,12 +372,13 @@ impl Policy {
         };
         let entries = self.ledger_entries(&[]);
         if entries.is_empty() {
-            let _ = recovery::remove_ledger(&dir);
+            self.ledger_failed = !recovery::remove_ledger(&dir);
         } else {
             self.ledger_failed = !recovery::write_ledger(&dir, &entries);
         }
     }
-    fn lower_batch(&mut self, batch: Vec<Lowered>) {
+    fn lower_batch(&mut self, mut batch: Vec<Lowered>) {
+        batch.retain(Lowered::ready);
         if batch.is_empty() {
             return;
         }
@@ -891,6 +889,31 @@ mod tests {
         assert!(!missing.join(recovery::LEDGER_FILE).exists());
         drop(policy);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn thread_lowered_by_someone_else_is_never_listed() {
+        let dir = temp_dir("foreign");
+        let parked = ParkedThread::new();
+        let pending = parked.pending();
+        assert!(set(&open_thread(parked.tid), THREAD_PRIORITY_BELOW_NORMAL));
+        let mut policy = Policy::new(vec![], vec![]).with_ledger(&dir);
+        policy.lower_batch(vec![pending]);
+        assert_eq!(policy.count(), 0);
+        assert!(!dir.join(recovery::LEDGER_FILE).exists());
+        drop(policy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn warning_clears_once_the_ledger_is_empty() {
+        let dir = temp_dir("warning");
+        let mut policy = Policy::new(vec![], vec![]).with_ledger(&dir);
+        policy.ledger_failed = true;
+        policy.sync_ledger();
+        assert!(!policy.ledger_failed);
+        drop(policy);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

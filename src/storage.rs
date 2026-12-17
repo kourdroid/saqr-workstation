@@ -554,6 +554,19 @@ impl Monitor {
                 )
                 .is_err();
             } else {
+                if self.worker_clear {
+                    let receipt = Receipt {
+                        at,
+                        automatic: !self.worker_manual,
+                        before: self.worker_before,
+                        after: disk(b'C').free,
+                        sizes: std::array::from_fn(|i| self.view.sizes[i]),
+                        ..Default::default()
+                    };
+                    self.receipts_failed |=
+                        receipts::record(&self.dir, Some(&receipt), at, false, receipt.sizes)
+                            .is_err();
+                }
                 self.worker_clear = false;
                 self.worker_manual = false;
                 self.worker_before = 0;
@@ -902,6 +915,31 @@ mod tests {
         assert_eq!(v.previous, 100);
         assert_eq!(v.checked, 200);
         assert!(v.partial);
+    }
+    #[test]
+    fn crashed_clean_still_leaves_an_interrupted_receipt() {
+        let path = std::env::temp_dir().join(format!("saqr-storage-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        let mut m = Monitor::new(&path);
+        let worker = thread::spawn(|| -> Inventory { std::panic::resume_unwind(Box::new(())) });
+        while !worker.is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        m.worker = Some(worker);
+        m.worker_clear = true;
+        m.worker_before = GIB;
+        m.update(crate::coordination::Budget {
+            hold: true,
+            ..Default::default()
+        });
+        let list = receipts::read(&path).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].automatic && !list[0].complete);
+        assert_eq!((list[0].before, list[0].files), (GIB, 0));
+        assert!(!m.worker_clear && !m.active());
+        drop(m);
+        fs::remove_dir_all(path).unwrap();
     }
     #[test]
     fn corrupt_receipts_are_reported_and_left_alone() {
