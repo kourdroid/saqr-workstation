@@ -20,7 +20,7 @@ The sizes are logical bytes. The biggest increase is a clue about where to look,
 
 **When SAQR waits**. Gaming, Lab recording, pause, critical memory pressure and active memory checks hold storage jobs. Automatic folder work also waits when CPU usage reaches 75%, SAQR is managing priorities, memory is tight or readings are missing. Routine automatic memory reviews yield to storage jobs, games, recording and busy CPU. Severe memory pressure (under 2 GiB available or at least 95% committed) takes priority. Lightweight free space readings continue.
 
-See [0.36 audit and verification](bench/V036.md), [0.35 verification](bench/V035.md) and [0.31 verification](bench/V031.md).
+See [0.36 audit and verification](docs/V036.md), [0.35 verification](bench/V035.md) and [0.31 verification](bench/V031.md).
 
 ## Game performance
 

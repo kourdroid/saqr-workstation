@@ -73,7 +73,9 @@ Every temporary intervention records its purpose, original value, identity, inte
 | Fourth | Early warnings and bounded adaptation | False-alarm results, recorded decisions and safe fallback |
 | V1.0 | Complete local workstation controller | Sustained trial, reproducible benefits, rollback rehearsal and clear user controls |
 
-Keep the next engineering cycle focused on the first decision point. Avoid version targets based on elapsed time or feature counts.
+**Status, 17 December 2026.** 0.36.0 delivers cleanup receipts, measured scan cost and crash recovery. Two-drive fixtures and per-drive reserves remain open in the first step. The workload identity core for the second step is written and tested but not connected. See [the 0.36 audit](docs/V036.md).
+
+Keep the next engineering cycle focused on the first two decision points. Avoid version targets based on elapsed time or feature counts.
 
 ## The larger SAQR project
 
