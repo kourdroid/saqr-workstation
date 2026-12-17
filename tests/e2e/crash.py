@@ -46,19 +46,23 @@ with tempfile.TemporaryDirectory(prefix="saqr-crash-", ignore_cleanup_errors=Tru
     job = subprocess.Popen([worker], stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW | 0x20)
     first = second = None
     try:
-        threads = [k.OpenThread(0x40 | 0x20, False, int(t)) for t in job.stdout.readline().split()]
+        assert job.stdout.readline()
+        time.sleep(1)
+        # Windows adds loader threads of its own, so ask it for the full list.
+        ids = [t.id for t in psutil.Process(job.pid).threads()]
+        threads = [k.OpenThread(0x40 | 0x20, False, t) for t in ids]
         assert threads and all(threads) and set(levels()) == {0}, levels()
         # One thread belongs to somebody else. SAQR must never touch it.
         assert k.SetThreadPriority(w.HANDLE(threads[0]), 1)
         want = [1] + [-1] * (len(threads) - 1)
         first = subprocess.Popen([app], cwd=folder)
         wait(lambda: levels() == want, 20, "the worker to be lowered")
-        lines = len((folder / "saqr-lowered.txt").read_text().splitlines()) - 1
-        assert lines == len(threads) - 1, lines
+        listed = sorted(int(l.split()[2]) for l in (folder / "saqr-lowered.txt").read_text().splitlines()[1:])
+        assert listed == sorted(ids[1:]), (listed, ids)
         first.kill(); first.wait(5)
         time.sleep(1)
         assert levels() == want, levels()
-        print(f"After the kill: {levels()}  ledger lines: {lines}")
+        print(f"After the kill: {levels()}  ledger matches all {len(listed)} lowered threads")
         # Somebody else changes a second thread while SAQR is gone.
         assert k.SetThreadPriority(w.HANDLE(threads[1]), 2)
         job_cpu = psutil.Process(job.pid)
