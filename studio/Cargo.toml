@@ -1,0 +1,18 @@
+[package]
+name="saqr-studio"
+version = "0.35.2"
+edition="2024"
+publish=false
+[dependencies]
+async-channel="2.5"
+saqr={path=".."}
+gpui={version="=0.3.0",default-features=false}
+gpui_platform={version="=0.3.0",default-features=false}
+windows-sys={version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_System_Memory","Win32_System_Diagnostics_ToolHelp","Win32_System_ProcessStatus","Win32_System_SystemInformation","Win32_UI_Shell","Win32_Foundation","Win32_Security","Win32_System_Pipes","Win32_Storage_FileSystem","Win32_System_IO"]}
+[profile.dev]
+debug=0
+incremental=false
+[profile.release]
+debug=0
+opt-level=2
+strip="symbols"

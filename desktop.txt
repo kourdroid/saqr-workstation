@@ -1,0 +1,4 @@
+# Exact paths eligible under sustained desktop contention. Empty to disable.
+﻿C:\Program Files\nodejs\node.exe
+%LOCALAPPDATA%\Programs\Python\Python313\python.exe
+%USERPROFILE%\.bun\bin\bun.exe
