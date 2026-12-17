@@ -1,18 +1,10 @@
 use super::*;
-use saqr::storage::{CRITICAL, Drive, GIB, LOW, NAMES, Receipt, View};
+use saqr::{
+    storage::{CRITICAL, Drive, GIB, NAMES, Receipt, View},
+    text::size,
+};
 const AMBER: u32 = 0xeeb868;
 const LETTERS: [&str; 2] = ["C:", "D:"];
-fn size(n: u64) -> String {
-    if n >= GIB {
-        format!("{:.1} GiB", n as f64 / GIB as f64)
-    } else if n >= 1 << 20 {
-        format!("{:.1} MiB", n as f64 / 1048576.)
-    } else if n != 0 {
-        format!("{} KiB", n.div_ceil(1024))
-    } else {
-        "0 B".into()
-    }
-}
 fn tone(d: Drive) -> u32 {
     match d.alert() {
         3 => WARN,
@@ -23,30 +15,26 @@ fn tone(d: Drive) -> u32 {
 fn drive_card(name: &'static str, d: Drive) -> Div {
     let card = panel().flex_1().min_w_0().gap(px(8.));
     if d.total == 0 {
-        return card
-            .child(title(name))
-            .child(text("Drive unavailable", 15., DIM));
+        return card.child(title(name)).child(text("Not found", 14., DIM));
     }
     let free = (d.free as f32 / d.total as f32).clamp(0., 1.);
     let msg = if d.to_critical > 0 {
-        format!(
-            "At this pace, under 10 GiB free in about {} min",
-            d.to_critical
-        )
-    } else if d.loss >= 64 << 20 && d.minutes > 0 {
-        format!("{} less free space in {} min", size(d.loss), d.minutes)
+        format!("Almost full in about {} min", d.to_critical)
     } else if d.free < CRITICAL {
-        format!("Free {} more to reach 10 GiB.", size(CRITICAL - d.free))
+        "Almost full".into()
+    } else if d.loss >= 64 << 20 && d.minutes > 0 {
+        format!("{} used in {} min", size(d.loss), d.minutes)
     } else if d.low() {
-        format!("{} short of the 30 GiB reserve", size(LOW - d.free))
+        "Getting full".into()
     } else {
-        "Enough space for now".into()
+        String::new()
     };
-    card.child(row().justify_between().child(title(name)).child(text(
-        format!("{:.1}% free", free * 100.),
-        13.,
-        tone(d),
-    )))
+    card.child(
+        row()
+            .justify_between()
+            .child(title(name))
+            .child(text(msg, 13., tone(d))),
+    )
     .child(
         row()
             .gap(px(8.))
@@ -63,59 +51,26 @@ fn drive_card(name: &'static str, d: Drive) -> Div {
             .child(div().flex_1())
             .child(div().h_full().w(relative(free)).bg(rgb(tone(d)))),
     )
-    .child(text(msg, 13., DIM))
 }
 fn watch(v: &View) -> Div {
     let mut list = panel().child(
         row()
             .justify_between()
-            .child(title("What grew?"))
-            .child(text(
-                if v.previous > 0 {
-                    format!("Compared with {}", ago(v.previous))
-                } else {
-                    "Waiting for two complete scans".into()
-                },
-                13.,
-                DIM,
-            )),
+            .child(title("What’s growing"))
+            .when(v.previous > 0, |d| {
+                d.child(text(format!("Since {}", ago(v.previous)), 13., SUB))
+            }),
     );
-    if v.checked == 0 {
-        return list.child(text(
-            "I’ll check selected folders in the background.",
-            14.,
-            DIM,
-        ));
-    }
     let mut ids: Vec<_> = (0..NAMES.len()).filter(|&i| v.sizes[i] > 0).collect();
-    ids.sort_by_key(|&i| std::cmp::Reverse((v.growth[i], v.sizes[i])));
-    if v.previous > 0 {
-        let note = if let Some(&i) = ids.first().filter(|&&i| v.growth[i] >= 1 << 20) {
-            format!(
-                "{} grew the most, adding {} on {}",
-                NAMES[i],
-                size(v.growth[i]),
-                LETTERS[v.drives[i] as usize]
-            )
-        } else {
-            "No monitored location grew by 1 MiB or more.".into()
-        };
-        list = list.child(text(note, 14., SOFT));
+    if ids.is_empty() {
+        return list.child(text("Not scanned yet", 14., DIM));
     }
+    ids.sort_by_key(|&i| std::cmp::Reverse((v.growth[i], v.sizes[i])));
     for i in ids {
         let delta = if v.growth[i] > 0 {
             format!("+{}", size(v.growth[i]))
         } else {
             String::new()
-        };
-        let tag = if let Some(&n) = v.eligible.get(i) {
-            if n > 0 {
-                format!("{} eligible", size(n))
-            } else {
-                "Nothing expired".into()
-            }
-        } else {
-            "Watch only".into()
         };
         list = list.child(
             row()
@@ -123,71 +78,43 @@ fn watch(v: &View) -> Div {
                 .child(text(LETTERS[v.drives[i] as usize], 13., SUB).w(px(22.)))
                 .child(text(NAMES[i], 14., INK).flex_1().min_w_0())
                 .child(text(delta, 13., AMBER).w(px(100.)).text_right())
-                .child(text(size(v.sizes[i]), 14., INK).w(px(102.)).text_right())
-                .child(text(tag, 13., DIM).w(px(145.)).text_right()),
+                .child(text(size(v.sizes[i]), 14., INK).w(px(102.)).text_right()),
         );
     }
-    list.child(text("These are file sizes in selected locations. A virtual disk can occupy a different amount of space on Windows.",12.,SUB))
+    list
 }
-fn pending(v: &View) -> Vec<&'static str> {
-    (0..NAMES.len())
-        .filter(|&i| v.measured[i] == 0)
-        .map(|i| NAMES[i])
-        .collect()
+fn pending(v: &View) -> usize {
+    v.measured.iter().filter(|&&at| at == 0).count()
 }
 fn verdict(r: &Receipt) -> String {
-    let verb = if r.files == 0 && !r.complete {
-        "No removals recorded".into()
-    } else if r.files == 0 {
-        "Nothing was removed".into()
+    let mut parts = vec![if r.files > 0 {
+        format!("{} freed", size(r.bytes))
     } else {
-        format!(
-            "{} {} removed ({})",
-            r.files,
-            if r.files == 1 { "file" } else { "files" },
-            size(r.bytes)
-        )
-    };
-    let stopped = if r.complete { "" } else { ", stopped early" };
-    let skipped = if r.skipped > 0 {
-        format!(", {} skipped", r.skipped)
-    } else {
-        String::new()
-    };
-    format!("{verb}{skipped}{stopped}")
+        "Nothing removed".into()
+    }];
+    if r.skipped > 0 {
+        parts.push(format!("{} skipped", r.skipped));
+    }
+    if !r.complete {
+        parts.push("stopped early".into());
+    }
+    parts.join(", ")
 }
 fn refill(r: &Receipt) -> String {
-    if r.bytes == 0 {
+    if r.bytes == 0 || r.refill_at == 0 || r.refill == 0 {
         String::new()
-    } else if r.refill_at == 0 {
-        "Refill not measured yet".into()
-    } else if r.refill == 0 {
-        "None of it came back".into()
     } else {
         format!("{} came back", size(r.refill))
     }
 }
 impl Studio {
     fn receipts(&self) -> Div {
-        let mut d = panel().child(
-            row()
-                .justify_between()
-                .child(title("Cleanup receipts"))
-                .child(text("Five most recent", 12., SUB)),
-        );
+        let mut d = panel().child(title("Cleaned"));
         let Some(list) = &self.data.receipts else {
-            return d.child(text(
-                "I can’t read storage-receipts.csv. I left the file as it is.",
-                14.,
-                WARN,
-            ));
+            return d.child(text("Unavailable", 14., DIM));
         };
         if list.is_empty() {
-            return d.child(text(
-                "No cleanups recorded yet. Each one will show what was removed, what it freed on C: and how much came back.",
-                14.,
-                DIM,
-            ));
+            return d.child(text("Nothing yet", 14., DIM));
         }
         for r in list.iter().rev().take(5) {
             d = d.child(
@@ -204,13 +131,9 @@ impl Studio {
                     )
                     .child(text(
                         format!(
-                            "{}  ·  {}  ·  C: free space {} to {}",
+                            "{}  ·  {}  ·  C: {} to {} free",
                             ago(r.at),
-                            if r.automatic {
-                                "Automatic"
-                            } else {
-                                "You asked for it"
-                            },
+                            if r.automatic { "Auto" } else { "By you" },
                             size(r.before),
                             size(r.after)
                         ),
@@ -226,11 +149,11 @@ impl Studio {
         let mut notes = Vec::new();
         for (i, d) in drives.iter().enumerate() {
             if d.alert() > 0 {
-                let mut note = format!("{}  {} free", LETTERS[i], size(d.free));
+                let mut note = format!("{} {} free", LETTERS[i], size(d.free));
                 if d.to_critical > 0 {
-                    note.push_str(&format!("  •  ~{} min to 10 GiB", d.to_critical))
+                    note.push_str(&format!(", almost full in about {} min", d.to_critical))
                 } else if d.loss >= 2 * GIB && d.minutes > 0 {
-                    note.push_str(&format!("  •  {} used in {} min", size(d.loss), d.minutes))
+                    note.push_str(&format!(", {} used in {} min", size(d.loss), d.minutes))
                 }
                 notes.push(note);
             }
@@ -243,214 +166,146 @@ impl Studio {
         row()
             .gap(px(10.))
             .child(icon(ICONS[6], color, 16.))
-            .child(text(notes.join("      /      "), 14., color).flex_1())
-            .child(self.link("storage-link", "Review storage", 6, cx))
+            .child(text(notes.join("     "), 14., color).flex_1())
+            .child(self.link("storage-link", "Storage", 6, cx))
     }
     fn development(&self, ready: bool, cx: &mut Context<Self>) -> Div {
         let i = &self.data.status.insights;
-        let mut h = row()
-            .min_h(px(34.))
-            .justify_between()
-            .child(title("Development folders"));
-        if ready {
-            h = h.child(self.button("Review folders", FOLDER, Action::Cmd(b'J'), false, cx));
-        }
-        if i.active == "development" {
-            h = h.child(text("Checking temporary folders…", 14., MINT));
-        }
-        let mut d = panel().child(h);
-        if i.reviewed > 0 {
-            d = d.child(text(
-                format!("{}   /   {}", ago(i.reviewed), i.development),
-                13.,
-                SOFT,
-            ));
-            if let Some((name, _, bytes, _, _)) = i
-                .folders
-                .iter()
-                .filter(|(name, _, n, _, _)| {
-                    *n > 0
-                        && (name.ends_with("SAQR debug builds") || name.ends_with("npm downloads"))
+        let mut d = panel().child(
+            row()
+                .min_h(px(34.))
+                .justify_between()
+                .child(title("Project folders"))
+                .when(ready, |h| {
+                    h.child(self.button("Check folders", FOLDER, Action::Cmd(b'J'), false, cx))
                 })
-                .max_by_key(|row| row.2)
-            {
-                let cost = if name.ends_with("npm downloads") {
-                    "Clearing this cache may require downloading packages again."
-                } else {
-                    "These files can be rebuilt after testing finishes."
-                };
-                d = d.child(
-                    text(format!("{name} uses {}. {cost}", size(*bytes)), 14., SOFT).w_full(),
-                );
-            }
-            for (name, count, n, old, bytes) in &i.folders {
-                d = d.child(
-                    row()
-                        .justify_between()
-                        .child(text(
-                            format!(
-                                "{name}   ·   {count} {}",
-                                if *count == 1 { "folder" } else { "folders" }
-                            ),
-                            14.,
-                            INK,
-                        ))
-                        .child(text(
-                            format!(
-                                "{} total   /   {old} unchanged ({})",
-                                size(*n),
-                                size(*bytes)
-                            ),
+                .when(i.active == "development", |h| {
+                    h.child(text("Checking", 14., MINT))
+                }),
+        );
+        if i.reviewed == 0 {
+            return d;
+        }
+        for (name, _, bytes, _, old) in i.folders.iter().filter(|f| f.2 > 0) {
+            d = d.child(
+                row()
+                    .gap(px(16.))
+                    .child(text(name.clone(), 14., INK).flex_1().min_w_0())
+                    .when(*old > 0, |d| {
+                        d.child(text(
+                            format!("{} untouched for 14 days", size(*old)),
                             13.,
                             DIM,
-                        )),
-                );
-            }
-            if !i.folders.is_empty() {
-                d = d.child(text(
-                    format!(
-                        "{} identical extra copies found ({}) in the files I compared.",
-                        i.duplicates.0,
-                        size(i.duplicates.1)
-                    ),
-                    14.,
-                    SOFT,
-                ));
-            }
+                        ))
+                    })
+                    .child(text(size(*bytes), 14., INK).w(px(92.)).text_right()),
+            );
         }
-        d.child(text("Review only. Folders with no changes for 14 days may still be in use. Sizes are estimates, not guaranteed savings.",13.,DIM))
+        if i.duplicates.1 > 0 {
+            d = d.child(pair("Duplicate files", size(i.duplicates.1)));
+        }
+        d.child(text(
+            format!("{}  ·  {}", ago(i.reviewed), i.development),
+            12.,
+            SUB,
+        ))
     }
     fn writes(&self, ready: bool, cx: &mut Context<Self>) -> Div {
         let i = &self.data.status.insights;
-        let mut h = row()
-            .min_h(px(34.))
-            .justify_between()
-            .child(title("Which apps are writing?"));
-        if ready {
-            h = h.child(self.button("Check for 5s", ICONS[2], Action::Cmd(b'I'), false, cx));
+        let mut d = panel().child(
+            row()
+                .min_h(px(34.))
+                .justify_between()
+                .child(title("Disk and network writes"))
+                .when(ready, |h| {
+                    h.child(self.button("Check writes", ICONS[2], Action::Cmd(b'I'), false, cx))
+                })
+                .when(i.active == "writes", |h| {
+                    h.child(text("Checking", 14., MINT))
+                }),
+        );
+        if i.checked == 0 {
+            return d;
         }
-        if i.active == "writes" {
-            h = h.child(text("Measuring…", 14., MINT));
+        for (name, n) in &i.notes {
+            d = d.child(
+                row()
+                    .justify_between()
+                    .child(text(saqr::text::app(name), 14., INK))
+                    .child(text(size(*n), 14., INK)),
+            );
         }
-        let mut d = panel().child(h);
-        if i.checked > 0 {
-            d = d.child(text(
-                format!("{}  /  {}", ago(i.checked), i.writers),
-                13.,
-                SOFT,
-            ));
-            for (name, n) in &i.notes {
-                d = d.child(
-                    row()
-                        .justify_between()
-                        .child(text(name.clone(), 14., INK))
-                        .child(text(size(*n), 14., MINT)),
-                );
-            }
-        }
-        d.child(text("App totals can include network traffic. Disk writes cover all drives. Writing data doesn’t always use more space.",13.,DIM))
+        d.child(text(
+            format!("{}  ·  {}", ago(i.checked), i.writers),
+            12.,
+            SUB,
+        ))
     }
     pub(super) fn storage(&self, cx: &mut Context<Self>) -> Div {
         if !self.data.online {
-            return panel().child(title("Storage is offline")).child(text(
-                "Start the controller to check your drives.",
-                14.,
-                DIM,
-            ));
+            return panel().child(title("SAQR is off"));
         }
         let v = &self.data.status.storage;
         let ready = !v.held && !v.busy && self.data.status.insights.active.is_empty();
         let fresh = v.fresh(feed::now());
         let can_clear = ready && fresh && v.candidates() > 0;
         let headline = if v.clearing {
-            "Clearing old cache files…".into()
+            "Cleaning".into()
         } else if v.busy {
-            "Checking storage…".into()
+            "Scanning".into()
         } else if v.checked == 0 {
-            "Waiting for the first scan".into()
+            "Not scanned yet".into()
         } else if v.candidates() == 0 {
-            "No expired caches to clear".into()
+            "Nothing to clean".into()
         } else {
-            format!("{} in older caches on C:", size(v.candidates()))
+            format!("{} to clean", size(v.candidates()))
         };
         let mut head = row()
             .min_h(px(34.))
             .gap(px(10.))
             .child(div().flex_1().child(title(headline)));
         if ready {
-            head = head.child(self.button("Scan now", ICONS[5], Action::Cmd(b'S'), false, cx))
+            head = head.child(self.button("Scan", ICONS[5], Action::Cmd(b'S'), false, cx))
         }
         if can_clear {
-            head = head.child(self.button(
-                "Delete expired caches",
-                ICONS[6],
-                Action::Cmd(b'H'),
-                true,
-                cx,
-            ))
+            head = head.child(self.button("Clean up", ICONS[6], Action::Cmd(b'H'), true, cx))
         }
         let mut box1 = panel().child(head);
         if v.error {
-            box1=box1.child(text("I couldn’t finish or save the last storage action. Check the SAQR folder and available space.",14.,WARN));
+            box1 = box1.child(text("Last scan didn’t finish", 14., WARN));
         }
-        let waiting = if v.checked > 0 {
-            pending(v)
-        } else {
-            Vec::new()
-        };
-        let state = if v.held {
-            self.data.status.insights.reason.clone()
-        } else if !waiting.is_empty() {
-            format!(
-                "Still to measure: {}. I pick up where I left off when the PC is calmer.",
-                waiting.join(", ")
-            )
-        } else if v.checked == 0 {
-            "I check free space on C: and D: at least once a minute.".into()
-        } else if !fresh && v.candidates() > 0 {
-            format!(
-                "Last checked {}. Scan again to review what can be deleted.",
-                ago(v.checked)
-            )
-        } else {
-            format!(
-                "Last checked {}. I look for Node, Jest, Go and Expo cache files at least 14 days old.",
-                ago(v.checked)
-            )
-        };
-        // Keep the controls below this status still when CPU pressure changes.
         let reason = &self.data.status.insights.reason;
-        let hint = if !v.held
-            && !reason.is_empty()
-            && waiting.is_empty()
-            && (fresh || v.candidates() == 0)
-        {
-            text(reason.clone(), 14., AMBER)
+        let left = if v.checked > 0 { pending(v) } else { 0 };
+        // One line that never disappears, so the controls below it stay still.
+        let state = if !reason.is_empty() {
+            reason.clone()
+        } else if left > 0 {
+            format!("{left} folders left to measure")
+        } else if v.checked == 0 {
+            "Starts on its own".into()
         } else {
-            text(state, 14., SOFT)
+            format!("Scanned {}", ago(v.checked))
         };
-        box1 = box1.child(hint);
+        box1 = box1.child(text(state, 14., SOFT));
         if can_clear {
-            box1=box1.child(text("Deletion is permanent. I recheck each file and stop at 4,096 files or 1 GiB. Some tools may need to rebuild or download files again.",13.,AMBER));
-        }
-        if v.cleaned > 0 {
-            box1=box1.child(text(format!("Last cleanup {}   /   {} files removed ({})   •   {} skipped",ago(v.cleaned),v.removed,size(v.bytes),v.skipped),14.,INK))
-                .child(text(format!("C: free space went from {} to {} during cleanup. Other apps can affect the difference.",size(v.before),size(v.after)),13.,DIM));
+            box1 = box1.child(text(
+                "Old Node, Jest, Go and Expo caches. Deleted for good.",
+                13.,
+                AMBER,
+            ));
         }
         let toggle = self.button(
-            if v.auto {
-                "Turn off auto cleanup"
-            } else {
-                "Enable auto cleanup"
-            },
+            if v.auto { "Turn off" } else { "Turn on" },
             ICONS[6],
             Action::Cmd(if v.auto { b'D' } else { b'B' }),
             false,
             cx,
         );
         box1=box1.child(row().gap(px(20.)).pt(px(12.)).border_t_1().border_color(rgb(EDGE))
-            .child(col().gap(px(5.)).flex_1().min_w_0().child(text(if v.auto{"Automatic cleanup is on"}else{"Automatic cleanup is off"},15.,INK))
-            .child(text("If C: drops below 10 GiB free, I wait for 2 idle minutes before deleting expired caches.",13.,DIM).w_full()).child(text("Once a day at most. At least 64 MiB must qualify. I delete up to 1 GiB permanently.",13.,DIM).w_full())).child(toggle));
+            .child(col().gap(px(3.)).flex_1().min_w_0()
+                .child(title(if v.auto { "Auto cleanup is on" } else { "Auto cleanup is off" }))
+                .child(text("When C: drops below 10 GB. Deletes old caches for good, up to 1 GB a day.", 13., DIM).w_full()))
+            .child(toggle));
         col()
             .gap(px(15.))
             .flex_none()
@@ -479,24 +334,18 @@ mod tests {
             skipped: 2,
             ..Default::default()
         };
-        assert_eq!(
-            verdict(&r),
-            "1 file removed (3.0 GiB), 2 skipped, stopped early"
-        );
-        assert_eq!(refill(&r), "Refill not measured yet");
+        assert_eq!(verdict(&r), "3.0 GB freed, 2 skipped, stopped early");
+        assert_eq!(refill(&r), "");
         r.refill_at = 9;
-        assert_eq!(refill(&r), "None of it came back");
+        assert_eq!(refill(&r), "");
         r.refill = GIB;
-        assert_eq!(refill(&r), "1.0 GiB came back");
+        assert_eq!(refill(&r), "1.0 GB came back");
         r = Receipt {
             complete: true,
             ..Default::default()
         };
-        assert_eq!(
-            (verdict(&r), refill(&r)),
-            ("Nothing was removed".into(), String::new())
-        );
+        assert_eq!(verdict(&r), "Nothing removed");
         r.complete = false;
-        assert_eq!(verdict(&r), "No removals recorded, stopped early");
+        assert_eq!(verdict(&r), "Nothing removed, stopped early");
     }
 }

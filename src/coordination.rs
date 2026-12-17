@@ -28,39 +28,19 @@ impl Load {
     }
     pub fn storage(self, reviewing: bool) -> Budget {
         let (hold, reason) = if self.paused {
-            (true, "Storage checks are paused.")
+            (true, "Paused")
         } else if self.playing {
-            (true, "I’ve put storage checks on hold for gaming.")
+            (true, "On hold while you play")
         } else if self.recording {
-            (
-                true,
-                "I’ll wait until Lab finishes recording before checking storage.",
-            )
+            (true, "On hold while recording")
         } else if self.critical() {
-            (
-                true,
-                "Memory is very low. I’m holding storage work until it recovers.",
-            )
+            (true, "On hold, memory is low")
         } else if reviewing {
-            (
-                true,
-                "I’m checking memory first. Storage checks can resume when that finishes.",
-            )
+            (true, "On hold during the memory check")
         } else if self.busy() {
-            (
-                false,
-                "The CPU is busy. I’ve put automatic storage work on hold.",
-            )
-        } else if self.memory.is_some_and(|m| m.under_pressure()) {
-            (
-                false,
-                "Memory is tight. I’ve deferred automatic folder scans and cleanup.",
-            )
+            (false, "On hold, CPU is busy")
         } else if self.cpu.is_none() || self.memory.is_none() {
-            (
-                false,
-                "Waiting for CPU and memory readings before automatic checks.",
-            )
+            (false, "Starting up")
         } else {
             (false, "")
         };
@@ -102,9 +82,7 @@ mod tests {
         assert!(l.defer_review(false));
         l.cpu = Some(10.);
         l.memory.as_mut().unwrap().available_mib = 4500;
-        assert!(!l.defer_review(false) && l.storage(false).defer && !l.storage(false).hold);
-        l.memory.as_mut().unwrap().available_mib = 8000;
-        assert!(!l.storage(false).defer && !l.defer_review(false));
+        assert!(!l.defer_review(false) && !l.storage(false).defer);
     }
     #[test]
     #[ignore = "deterministic replay benchmark"]

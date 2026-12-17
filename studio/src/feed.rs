@@ -73,18 +73,31 @@ pub struct Impact {
     pub restored: u64,
     pub ended: u64,
     pub external: u64,
-    pub games: u64,
-    pub last: String,
-    pub checks: u64,
 }
 #[derive(Debug)]
 pub struct CheckResult {
     pub end: u64,
-    pub available: Option<u64>,
     pub notes: Vec<String>,
+}
+/// What Auto thinks is happening. No threshold means background work runs at full speed.
+#[derive(Default, Debug, PartialEq)]
+pub struct Auto {
+    pub situation: String,
+    pub enter_cpu: Option<f32>,
+    pub reason: String,
+}
+#[derive(Debug, PartialEq)]
+pub struct Suggestion {
+    pub id: u128,
+    pub name: String,
+    pub seconds: u64,
+    pub cores: f32,
+    pub days: u8,
 }
 #[derive(Default, Debug)]
 pub struct Status {
+    pub auto: Auto,
+    pub suggestions: Vec<Suggestion>,
     pub insights: saqr::storage::Insights,
     pub storage: saqr::storage::View,
     pub retry: Option<String>,
@@ -107,8 +120,6 @@ pub struct Status {
     pub lab: String,
     pub frames_enabled: bool,
     pub recorder_id: u32,
-    pub tracked: usize,
-    pub busy: usize,
     pub lowered: usize,
     pub current: Sample,
     pub game: bool,
@@ -118,8 +129,21 @@ pub struct Status {
 }
 /// Use observed samples only. Avoid projecting memory usage from transient peaks.
 impl Status {
-    pub fn profile(&self) -> saqr::workload::Profile {
-        saqr::workload::Profile::select(&self.foreground, &self.mode, self.game)
+    pub fn slowed(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .active
+            .iter()
+            .map(|(_, _, name)| saqr::text::app(name))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+    pub fn busy(&self) -> bool {
+        self.current
+            .cpu
+            .zip(self.auto.enter_cpu)
+            .is_some_and(|(cpu, limit)| cpu >= limit)
     }
     pub fn pressure(&self) -> bool {
         self.current.free.is_some_and(|v| v < 5120)
@@ -140,13 +164,10 @@ impl Status {
     pub fn warning(&self) -> Option<String> {
         if self.pressure() {
             return Some(
-                match (
-                    self.current.free.is_some_and(|v| v < 5120),
-                    self.current.committed().is_some_and(|v| v >= 85.),
-                ) {
-                    (true, true) => "Memory is running low.",
-                    (true, _) => "Less than 5 GiB of RAM available",
-                    _ => "Apps are close to the Windows memory limit.",
+                if self.current.free.is_some_and(|v| v < 5120) {
+                    "Memory is low"
+                } else {
+                    "Close to the Windows memory limit"
                 }
                 .into(),
             );
@@ -158,7 +179,10 @@ impl Status {
             && delta <= -1024
             && self.current.free.is_some_and(|v| v < 8192)
         {
-            return Some(format!("Available RAM fell by {} MiB in {span}s", -delta));
+            return Some(format!(
+                "{} used in {span}s",
+                saqr::text::size((-delta) as u64 * saqr::text::MIB)
+            ));
         }
         None
     }
@@ -197,8 +221,6 @@ impl Status {
             mode: v[3].into(),
             paused: v[4].parse().ok()?,
             lab: v[5].into(),
-            tracked: v[6].parse().ok()?,
-            busy: v[7].parse().ok()?,
             lowered: v[8].parse().ok()?,
             current: Sample::parse(v[15], &v[11..15])?,
             game: v[16].parse().ok()?,
@@ -231,6 +253,24 @@ impl Status {
                     .insights
                     .notes
                     .push((name.to_string(), n.parse().ok()?)),
+                ["N", situation, enter, reason] => {
+                    data.auto = Auto {
+                        situation: situation.to_string(),
+                        enter_cpu: if enter.is_empty() {
+                            None
+                        } else {
+                            Some(enter.parse().ok()?)
+                        },
+                        reason: reason.to_string(),
+                    }
+                }
+                ["R", id, name, seconds, cores, days] => data.suggestions.push(Suggestion {
+                    id: id.parse().ok()?,
+                    name: name.to_string(),
+                    seconds: seconds.parse().ok()?,
+                    cores: cores.parse().ok()?,
+                    days: days.parse().ok()?,
+                }),
                 ["K", v] => data.storage = saqr::storage::View::parse(v)?,
                 ["Y", note] => data.forecast = Some(note.to_string()),
                 ["L", id, name, mib] => {
@@ -243,14 +283,9 @@ impl Status {
                     data.recorder_id = id.parse().ok()?;
                 }
                 ["Q", sec] => data.checking = Some(sec.parse().ok()?),
-                ["V", end, free, notes] => {
+                ["V", end, _, notes] => {
                     data.review = Some(CheckResult {
                         end: end.parse().ok()?,
-                        available: if free.is_empty() {
-                            None
-                        } else {
-                            Some(free.parse().ok()?)
-                        },
                         notes: notes.split('|').map(str::to_owned).collect(),
                     })
                 }
@@ -269,9 +304,6 @@ impl Status {
                     restored,
                     ended,
                     external,
-                    games,
-                    last,
-                    checks,
                 ] => {
                     data.impact = Impact {
                         uptime: uptime.parse().ok()?,
@@ -281,9 +313,6 @@ impl Status {
                         restored: restored.parse().ok()?,
                         ended: ended.parse().ok()?,
                         external: external.parse().ok()?,
-                        games: games.parse().ok()?,
-                        last: last.to_string(),
-                        checks: checks.parse().ok()?,
                     };
                 }
                 ["B", fields @ ..] => {
@@ -368,7 +397,6 @@ fn send(payload: &[u8]) -> io::Result<String> {
 pub struct Report {
     pub frames: Option<crate::frames::Report>,
     pub name: String,
-    pub brief: String,
     pub heat: Option<String>,
     pub when: u64,
 }
@@ -397,7 +425,6 @@ fn reports() -> Vec<Report> {
                 .take(16384)
                 .read_to_string(&mut content)
                 .ok()?;
-            let brief = content.lines().next()?.to_string();
             let heat = content
                 .lines()
                 .find_map(|v| v.strip_prefix("GPU check | "))
@@ -406,7 +433,6 @@ fn reports() -> Vec<Report> {
             Some(Report {
                 frames: crate::frames::read(path.parent()?, &content),
                 name,
-                brief,
                 heat,
                 when,
             })
@@ -427,7 +453,7 @@ pub struct Data {
     pub error: bool,
 }
 pub enum Request {
-    Trim(u128),
+    Targeted(u8, u128),
     Control(u8),
     Page(usize),
 }
@@ -556,8 +582,8 @@ pub fn watch() -> (mpsc::Sender<Request>, async_channel::Receiver<Data>) {
             error = false;
             let pause = if page == 5 { cadence } else { 1 };
             match rx.recv_timeout(Duration::from_secs(pause)) {
-                Ok(Request::Trim(id)) => {
-                    let mut msg = vec![b'L'];
+                Ok(Request::Targeted(command, id)) => {
+                    let mut msg = vec![command];
                     msg.extend(id.to_le_bytes());
                     error = send(&msg).is_err();
                     std::thread::sleep(Duration::from_millis(150));
@@ -584,7 +610,7 @@ mod tests {
     use super::*;
     #[test]
     fn parses_controller() {
-        let data = "S2\t0.10.0\tWork - regulating\tAuto\tfalse\tidle\t3\t1\t2\t8\t3\t93.5\t8192\t12288\t24576\t100\tfalse\nI\t9\t1\t3\t4\t1\t1\t0\t0\tTest\t2\nH\t99\t\t8192\t12288\t24576\nA\t123\t2\tnode.exe\nE\t100\tWork\tTest\n";
+        let data = "S2\t0.10.0\tWork - regulating\tAuto\tfalse\tidle\t3\t1\t2\t8\t3\t93.5\t8192\t12288\t24576\t100\tfalse\nI\t9\t1\t3\t4\t1\t1\t0\nH\t99\t\t8192\t12288\t24576\nA\t123\t2\tnode.exe\nE\t100\tWork\tTest\n";
         let sample=Status::parse(&format!("{data}k\tPaused\ni\t\t22\tWrite results\nw\tnode.exe\t524288\nj\t15\tComplete\nd\tDependencies\t2\t3000\t1\t2000\ndup\t2\t129\n")).unwrap().insights;
         assert_eq!(sample.notes, vec![("node.exe".into(), 524288)]);
         assert_eq!(sample.duplicates, (2, 129));
@@ -595,7 +621,6 @@ mod tests {
         assert_eq!(report.checking, Some(7));
         let r = report.review.unwrap();
         assert_eq!(r.notes, ["one", "two"]);
-        assert_eq!(r.available, Some(6500));
         assert_eq!(s.active[0].1, s.lowered);
         assert_eq!(s.impact.lowered, 4);
         let test = Status::parse(&format!("{data}P\t3\nG\t100\t7200,1080,3,16,16,true\n")).unwrap();
@@ -611,8 +636,19 @@ mod tests {
         assert!(Status::parse("S2\t").is_none());
     }
     #[test]
+    fn auto_and_suggestions_round_trip() {
+        let data = "S2\t0.37.0\tWork - observing\tAuto\tfalse\tidle\t0\t0\t0\t0\t0\t80\t8192\t12288\t24576\t100\tfalse\nN\tDeveloping\t75\tYou’re working.\nR\t340282366920938463463374607431768211455\trustc\t700\t3.1\t2\n";
+        let s = Status::parse(data).unwrap();
+        assert!(s.busy());
+        assert_eq!(s.auto.reason, "You’re working.");
+        assert_eq!(s.suggestions[0].id, u128::MAX);
+        let away = Status::parse(&data.replace("Developing\t75", "Away\t")).unwrap();
+        assert!(!away.busy() && away.auto.enter_cpu.is_none());
+        assert!(Status::parse(&data.replace("\t700\t", "\tmany\t")).is_none());
+    }
+    #[test]
     fn trim_offer_is_bound_to_the_reviewed_worker() {
-        let data = "S2\t0.24.0\tWork - observing\tAuto\tfalse\tidle\t0\t0\t0\t0\t0\t10\t8192\t12288\t24576\t100\tfalse\nI\t9\t0\t0\t0\t0\t0\t0\t0\tTest\t2\nL\t2400000000000000000000\tNode.js (PID 4)\t531\nU\tSkipped\n";
+        let data = "S2\t0.24.0\tWork - observing\tAuto\tfalse\tidle\t0\t0\t0\t0\t0\t10\t8192\t12288\t24576\t100\tfalse\nI\t9\t0\t0\t0\t0\t0\t0\nL\t2400000000000000000000\tNode.js\t531\nU\tSkipped\n";
         let s = Status::parse(data).unwrap();
         assert_eq!(s.offer.unwrap().0, 2400000000000000000000);
         assert_eq!(s.outcome.unwrap(), "Skipped");

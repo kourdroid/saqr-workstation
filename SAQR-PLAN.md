@@ -73,7 +73,7 @@ Every temporary intervention records its purpose, original value, identity, inte
 | Fourth | Early warnings and bounded adaptation | False-alarm results, recorded decisions and safe fallback |
 | V1.0 | Complete local workstation controller | Sustained trial, reproducible benefits, rollback rehearsal and clear user controls |
 
-**Status, 17 December 2026.** 0.36.0 delivers cleanup receipts, measured scan cost and crash recovery. Two-drive fixtures and per-drive reserves remain open in the first step. The workload identity core for the second step is written and tested but not connected. See [the 0.36 audit](docs/V036.md).
+**Status, 17 December 2026.** 0.37.0 connects the workload identity core: Auto reads the situation, finds games without a list and asks before it slows a new background program. Two-drive fixtures and per-drive reserves remain open in the first step. See [the 0.37 notes](docs/V037.md).
 
 Keep the next engineering cycle focused on the first two decision points. Avoid version targets based on elapsed time or feature counts.
 

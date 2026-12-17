@@ -1,9 +1,9 @@
 //! Process CPU is expressed in logical cores. Host busy time is a percentage.
-use saqr::workload::Profile;
+use saqr::brain::Tuning;
 use std::time::{Duration, Instant};
 
 pub const SAMPLE_MS: u32 = 1000;
-pub const DISCOVERY: Duration = Duration::from_secs(10);
+pub const THREADS: Duration = Duration::from_secs(10);
 
 // Avoid a full process walk on each CPU spike. A new worker can still be found
 // quickly if the last scan returned nothing and load stays high.
@@ -52,29 +52,18 @@ fn bursts_reuse_a_recent_snapshot_but_never_scan_at_idle() {
 #[derive(Default)]
 pub struct Demand {
     pub restrained: bool,
-    pub profile: Profile,
     streak: u8,
     previous: Option<(Instant, u64)>,
 }
 
 impl Demand {
-    pub fn new(profile: Profile) -> Self {
-        Self {
-            profile,
-            ..Self::default()
-        }
-    }
-    pub fn sample(&mut self, now: Instant, ticks: u64, host: Option<f64>) {
-        let old = self.previous.replace((now, ticks));
-        let Some((last, total)) = old else {
+    pub fn sample(&mut self, now: Instant, ticks: u64, host: Option<f64>, tuning: &Tuning) {
+        let Some((last, total)) = self.previous.replace((now, ticks)) else {
             return;
         };
         let elapsed = now.duration_since(last).as_secs_f64();
         let Some(delta) = ticks.checked_sub(total) else {
-            *self = Self {
-                profile: self.profile,
-                ..Self::default()
-            };
+            *self = Self::default();
             return;
         };
         let Some(cpu) = host.filter(|_| (0.75..=3.0).contains(&elapsed)) else {
@@ -82,32 +71,26 @@ impl Demand {
             self.streak = 0;
             return;
         };
-        self.decide(cpu, delta as f64 / (elapsed * 10_000_000.0));
+        self.decide(cpu, delta as f64 / (elapsed * 10_000_000.0), tuning);
     }
-    fn decide(&mut self, host: f64, cores: f64) {
-        let switch = if self.profile != Profile::Gaming && self.restrained {
-            host <= 75. || cores <= 0.20
-        } else if self.profile != Profile::Gaming {
-            host >= f64::from(self.profile.cpu()) && cores >= 0.50
-        } else if self.restrained {
-            host <= 65.0 || cores <= 0.10
+    fn decide(&mut self, host: f64, cores: f64, t: &Tuning) {
+        let (switch, needed) = if self.restrained {
+            (
+                host <= t.leave_cpu || cores <= t.leave_cores,
+                t.leave_streak,
+            )
         } else {
-            host >= f64::from(self.profile.cpu()) && cores >= 0.25
+            (
+                host >= t.enter_cpu && cores >= t.enter_cores,
+                t.enter_streak,
+            )
         };
         if !switch {
             self.streak = 0;
             return;
         }
         self.streak += 1;
-        // Require more sustained demand on the desktop. Games favor faster entry.
-        let needed = if self.profile != Profile::Gaming {
-            if self.restrained { 2 } else { 3 }
-        } else if self.restrained {
-            4
-        } else {
-            2
-        };
-        if self.streak == needed {
+        if self.streak >= needed {
             self.restrained = !self.restrained;
             self.streak = 0;
         }
@@ -116,102 +99,84 @@ impl Demand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const GAME: Tuning = Tuning {
+        enter_cpu: 60.,
+        leave_cpu: 45.,
+        enter_cores: 0.25,
+        leave_cores: 0.10,
+        enter_streak: 2,
+        leave_streak: 4,
+    };
+    const WORK: Tuning = Tuning {
+        enter_cpu: 75.,
+        leave_cpu: 60.,
+        enter_cores: 0.50,
+        leave_cores: 0.20,
+        enter_streak: 3,
+        leave_streak: 2,
+    };
     #[test]
-    fn desktop_needs_sustained_high_demand() {
-        let mut d = Demand {
-            profile: Profile::Work,
-            ..Demand::new(Profile::Gaming)
-        };
-        for _ in 0..5 {
-            d.decide(89., 4.);
-            d.decide(99., 0.49);
-        }
-        for _ in 0..2 {
-            d.decide(90., 0.5);
-        }
-        assert!(!d.restrained);
-        d.decide(90., 0.5);
-        assert!(d.restrained);
-        d.decide(75., 1.);
-        assert!(d.restrained);
-        d.decide(90., 0.20);
-        assert!(!d.restrained);
-        let now = Instant::now();
-        d.sample(now, 10, Some(90.));
-        d.sample(now + Duration::from_secs(1), 1, Some(90.));
-        assert_eq!(d.profile, Profile::Work);
-    }
-    #[test]
-    fn focus_requires_three_busy_intervals_and_an_active_worker() {
-        let mut d = Demand::new(Profile::Focus);
-        for (host, worker) in [(84.99, 1.), (90., 0.49)] {
+    fn work_needs_three_readings_and_a_busy_worker() {
+        let mut d = Demand::default();
+        for (host, cores) in [(74.99, 4.), (99., 0.49)] {
             for _ in 0..4 {
-                d.decide(host, worker);
+                d.decide(host, cores, &WORK);
                 assert!(!d.restrained);
             }
         }
         for n in 1..=3 {
-            d.decide(85., 0.5);
+            d.decide(75., 0.5, &WORK);
             assert_eq!(d.restrained, n == 3);
         }
-        d.decide(75., 1.);
-        d.decide(75., 1.);
+        d.decide(60., 1., &WORK);
+        assert!(d.restrained);
+        d.decide(90., 0.20, &WORK);
         assert!(!d.restrained);
     }
     #[test]
-    fn requires_both_and_ignores_spikes() {
-        let mut d = Demand::new(Profile::Gaming);
+    fn games_enter_fast_and_ignore_spikes() {
+        let mut d = Demand::default();
         for _ in 0..4 {
-            d.decide(95., 0.02);
-            d.decide(40., 2.);
-            d.decide(99., 0.4);
+            d.decide(95., 0.02, &GAME);
+            d.decide(40., 2., &GAME);
+            d.decide(99., 0.4, &GAME);
             assert!(!d.restrained);
         }
-        d.decide(80., 0.25);
+        d.decide(60., 0.25, &GAME);
         assert!(d.restrained);
     }
     #[test]
-    fn hysteresis_and_independent_release() {
-        for relief in [(65., 1.), (95., 0.1)] {
-            let mut d = Demand::new(Profile::Gaming);
-            d.decide(90., 1.);
-            d.decide(90., 1.);
-            d.decide(60., 0.);
-            d.decide(70., 0.15);
+    fn games_release_only_after_four_calm_readings() {
+        for relief in [(45., 1.), (95., 0.1)] {
+            let mut d = Demand::default();
+            d.decide(90., 1., &GAME);
+            d.decide(90., 1., &GAME);
+            d.decide(40., 0., &GAME);
+            d.decide(50., 0.15, &GAME);
             for _ in 0..3 {
-                d.decide(relief.0, relief.1);
+                d.decide(relief.0, relief.1, &GAME);
                 assert!(d.restrained);
             }
-            d.decide(relief.0, relief.1);
+            d.decide(relief.0, relief.1, &GAME);
             assert!(!d.restrained);
         }
     }
     #[test]
-    fn timer_jitter_and_skipped_sample() {
-        let mut d = Demand::new(Profile::Gaming);
+    fn timer_jitter_gaps_and_invalid_counters() {
         let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let mut d = Demand::default();
         for ms in [0, 990, 2020] {
-            d.sample(t + Duration::from_millis(ms), ms * 4000, Some(91.));
+            d.sample(at(ms), ms * 4000, Some(91.), &GAME);
         }
         assert!(d.restrained);
-        d.sample(t + Duration::from_millis(3030), 3030 * 4000, None);
+        d.sample(at(3030), 3030 * 4000, None, &GAME);
         assert!(!d.restrained);
         for ms in [4000, 8000, 9000] {
-            d.sample(t + Duration::from_millis(ms), ms * 4000, Some(91.));
+            d.sample(at(ms), ms * 4000, Some(91.), &GAME);
         }
         assert!(!d.restrained);
-    }
-    #[test]
-    fn wall_time_and_invalid_counters() {
-        let mut d = Demand::new(Profile::Gaming);
-        let t = Instant::now();
-        for i in 0..=2 {
-            d.sample(t + Duration::from_secs(2 * i), i * 5_000_000, Some(88.));
-            assert_eq!(d.restrained, i == 2);
-        }
-        d.sample(t + Duration::from_secs(45), 100_000_000, Some(99.));
-        assert!(!d.restrained);
-        d.sample(t + Duration::from_secs(47), 2, Some(100.));
+        d.sample(at(10000), 2, Some(100.), &GAME);
         assert!(d.previous.is_none());
     }
 }

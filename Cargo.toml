@@ -1,6 +1,6 @@
 [package]
 name = "saqr"
-version = "0.36.0"
+version = "0.37.0"
 edition = "2024"
 publish = false
 default-run = "saqr"
@@ -11,7 +11,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security", "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Pipes","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Performance",
   "Win32_System_SystemInformation", "Win32_System_Threading",
-  "Win32_System_RemoteDesktop", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"
+  "Win32_System_Registry", "Wdk_System_SystemInformation", "Win32_System_RemoteDesktop", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"
 ] }
 
 # Keep local tests from accumulating incremental object caches on a low-space PC.

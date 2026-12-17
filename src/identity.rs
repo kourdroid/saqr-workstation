@@ -197,7 +197,7 @@ const RUNTIME_STEMS: &[&str] = &[
 ];
 
 fn file_name(image: &str) -> &str {
-    image.rsplit(|c| c == '\\' || c == '/').next().unwrap_or("")
+    image.rsplit(['\\', '/']).next().unwrap_or("")
 }
 
 fn stem_lower(name_lower: &str) -> &str {
@@ -206,7 +206,7 @@ fn stem_lower(name_lower: &str) -> &str {
 
 fn matches_stem(name_lower: &str, stems: &[&str]) -> bool {
     let stem = stem_lower(name_lower);
-    stems.iter().any(|candidate| *candidate == stem)
+    stems.contains(&stem)
 }
 
 fn is_shell_name(name_lower: &str) -> bool {
@@ -241,7 +241,7 @@ fn is_host_name(name_lower: &str) -> bool {
     is_dev_host_name(name_lower) || is_terminal_host_name(name_lower)
 }
 
-fn display_label(name_lower: &str) -> String {
+pub(crate) fn display_label(name_lower: &str) -> String {
     let mapped = match name_lower {
         "" => "Unknown",
         "code.exe" => "VS Code",
@@ -410,11 +410,7 @@ pub fn group(procs: &[Proc], games: &[String]) -> Vec<Workload> {
         }
     }
     let mut order: Vec<usize> = Vec::with_capacity(n);
-    for i in 0..n {
-        if parent[i].is_none() {
-            order.push(i);
-        }
-    }
+    order.extend((0..n).filter(|&i| parent[i].is_none()));
     let mut head = 0usize;
     while head < order.len() {
         let i = order[head];
@@ -674,7 +670,7 @@ mod tests {
         w.members.iter().map(|m| m.id.pid).collect()
     }
 
-    fn at<'a>(ws: &'a [Workload], root: Id) -> &'a Workload {
+    fn at(ws: &[Workload], root: Id) -> &Workload {
         ws.iter().find(|w| w.root == root).expect("workload root")
     }
 

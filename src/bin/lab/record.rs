@@ -139,14 +139,11 @@ pub fn game(dir: &Path, id: u32) -> Result<()> {
                         .to_ascii_lowercase()
                         .contains("access denied")
                     {
-                        "Windows denied frame tracing for this recording."
+                        "Windows blocked FPS."
                     } else {
-                        "The frame recorder stopped. Check presentmon.log."
+                        "FPS recording stopped."
                     };
-                    writeln!(
-                        report,
-                        "Frame status | {reason} Sensor recording continues."
-                    )?;
+                    writeln!(report, "Frame status | {reason}")?;
                 }
                 cpu.update();
                 let fmt = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
@@ -217,20 +214,14 @@ pub fn game(dir: &Path, id: u32) -> Result<()> {
         if child.try_wait()?.is_none() {
             child.kill()?;
             child.wait()?;
-            writeln!(
-                report,
-                "Frame status | Recording stopped late. Data may be incomplete."
-            )?;
+            writeln!(report, "Frame status | Recording may be incomplete.")?;
         }
     }
     if let Some(reader) = reader {
         match reader.join() {
             Ok(Ok(note)) => write!(report, "{note}")?,
             Ok(Err(e)) if !frames_failed => writeln!(report, "Frame status | {e}")?,
-            Err(_) => writeln!(
-                report,
-                "Frame status | Frame analysis stopped unexpectedly."
-            )?,
+            Err(_) => writeln!(report, "Frame status | No FPS readings.")?,
             _ => {}
         }
     }

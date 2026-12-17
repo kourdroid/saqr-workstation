@@ -1,5 +1,5 @@
 //! Counts comparable processor intervals. No application names or paths are stored.
-use crate::workload::{Profile, category};
+use crate::workload::category;
 use std::time::{Duration, Instant};
 
 pub const GROUPS: [&str; 6] = [
@@ -48,13 +48,13 @@ impl Activity {
         (report.helped_ms <= report.busy_ms && report.busy_ms <= total).then_some(report)
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Focus {
     group: usize,
-    profile: Profile,
+    busy_cpu: f64,
 }
 impl Focus {
-    pub fn new(image: &str, game: bool, profile: Profile) -> Self {
+    pub fn new(image: &str, game: bool, busy_cpu: f64) -> Self {
         let group = match category(image, game) {
             "Gaming" => 0,
             "Development" | "Build tools" => 1,
@@ -63,7 +63,7 @@ impl Focus {
             "Browser" => 4,
             _ => 5,
         };
-        Self { group, profile }
+        Self { group, busy_cpu }
     }
 }
 #[derive(Default)]
@@ -107,7 +107,7 @@ impl Tracker {
         };
         let ms = elapsed.as_millis() as u64;
         self.activity.focus_ms[focus.group] += ms;
-        if cpu >= f64::from(focus.profile.cpu()) {
+        if cpu >= focus.busy_cpu {
             self.activity.busy_ms += ms;
             if on {
                 self.activity.helped_ms += ms;
@@ -122,7 +122,7 @@ mod tests {
     fn separates_busy_time_from_actual_changes_and_recovery() {
         let mut t = Tracker::default();
         let start = Instant::now();
-        let focus = Some(Focus::new("code.exe", false, Profile::Focus));
+        let focus = Some(Focus::new("code.exe", false, 85.));
         for (ms, cpu, on) in [
             (0, 0., false),
             (990, 85., true),
@@ -150,8 +150,8 @@ mod tests {
     fn excludes_pauses_switches_missing_samples_and_sleep() {
         let mut t = Tracker::default();
         let start = Instant::now();
-        let work = Some(Focus::new("code.exe", false, Profile::Work));
-        let game = Some(Focus::new("game.exe", true, Profile::Gaming));
+        let work = Some(Focus::new("code.exe", false, 90.));
+        let game = Some(Focus::new("game.exe", true, 80.));
         for (s, f, tick, cpu) in [
             (0, work, true, Some(90.)),
             (1, None, false, None),

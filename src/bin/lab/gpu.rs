@@ -163,36 +163,28 @@ impl Thermal {
     pub fn summary(&self) -> String {
         let temp = self
             .peak
-            .map_or("GPU temperature unavailable.".into(), |t| {
-                format!("The GPU reached {t}°C.")
-            });
+            .map_or("Temperature unknown".into(), |t| format!("Peak {t}°C"));
         let power = if self.powered > 0 {
-            format!(
-                "Average GPU power was {:.1} W.",
-                self.watts / f64::from(self.powered)
-            )
+            format!(", {:.0} W average", self.watts / f64::from(self.powered))
         } else {
-            "GPU power unavailable.".into()
+            String::new()
         };
         let reason = if self.limited > 0 {
             format!(
-                "The GPU reported slowing down due to heat in {} of {} readings.",
+                "slowed by heat in {} of {} readings",
                 self.limited, self.known
             )
         } else if self.known == 0 {
-            "I couldn’t check for heat-related slowdowns.".into()
+            "heat slowdown unknown".into()
         } else if self.known != self.total {
             format!(
-                "No heat-related slowdown in {} of {} readings with data.",
+                "no heat slowdown in {} of {} readings",
                 self.known, self.total
             )
         } else {
-            format!(
-                "No heat-related slowdown reported in {} readings.",
-                self.known
-            )
+            "no heat slowdown".into()
         };
-        format!("{temp} {power} {reason}")
+        format!("{temp}{power}, {reason}")
     }
 }
 #[test]
@@ -200,8 +192,8 @@ fn missing_sensors_are_not_a_clean_bill_of_health() {
     let mut t = Thermal::default();
     t.observe(None);
     t.observe(Some(",0,,NaN,,false"));
-    assert!(t.summary().contains("couldn’t check"));
-    assert!(t.summary().contains("temperature unavailable"));
+    assert!(t.summary().contains("slowdown unknown"));
+    assert!(t.summary().contains("Temperature unknown"));
     t.observe(Some("5,54,101,5.00,false,false"));
     assert!(t.summary().contains("1 of 3"));
 }
@@ -216,7 +208,7 @@ fn dual_flags_count_once() {
         t.observe(Some(line))
     }
     let s = t.summary();
-    for v in ["2 of 3", "84°C", "35.0 W"] {
+    for v in ["2 of 3", "84°C", "35 W"] {
         assert!(s.contains(v))
     }
 }

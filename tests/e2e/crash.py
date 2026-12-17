@@ -43,10 +43,15 @@ with tempfile.TemporaryDirectory(prefix="saqr-crash-", ignore_cleanup_errors=Tru
     # Whatever is in front counts as the game, so the gaming rules apply.
     seen = {p.info["exe"] for p in psutil.process_iter(["exe"]) if p.info["exe"]} - {str(worker), str(app)}
     (folder / "games.txt").write_text("\n".join(sorted(seen)), encoding="utf-8")
-    job = subprocess.Popen([worker], stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW | 0x20)
-    first = second = None
+    # Everything running counts as a game, this script included, and a game's own children are never
+    # slowed. Start the worker through a cmd that exits at once so it has no living parent.
+    starter = subprocess.Popen(["cmd", "/d", "/c", "start", "", "/b", str(worker)], stdout=subprocess.PIPE,
+                               creationflags=subprocess.CREATE_NO_WINDOW | 0x20)
+    first = second = job = None
     try:
-        assert job.stdout.readline()
+        assert starter.stdout.readline()
+        starter.wait(5)
+        job = next(p for p in psutil.process_iter(["exe"]) if p.info["exe"] == str(worker))
         time.sleep(1)
         # Windows adds loader threads of its own, so ask it for the full list.
         ids = [t.id for t in psutil.Process(job.pid).threads()]
@@ -80,4 +85,4 @@ with tempfile.TemporaryDirectory(prefix="saqr-crash-", ignore_cleanup_errors=Tru
                 u.PostMessageW(u.FindWindowW("SAQR", None), 0x10, 0, 0)
                 try: p.wait(15)
                 except subprocess.TimeoutExpired: p.kill()
-        job.kill()
+        if job: job.kill()

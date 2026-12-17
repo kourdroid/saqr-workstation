@@ -79,21 +79,13 @@ impl Memory {
     pub fn under_pressure(self) -> bool {
         self.available_mib < 5120 || self.percent() >= 85.
     }
-    pub fn warning(self) -> &'static str {
-        match (self.available_mib < 5120, self.percent() >= 85.) {
-            (true, true) => "Low RAM + high commit",
-            (true, false) => "Low RAM",
-            (false, true) => "High commit",
-            _ => "RAM",
-        }
-    }
     pub fn tip(self) -> String {
-        format!(
-            "{} | {:.1} GiB available | {:.0}% committed",
-            self.warning(),
-            self.available_mib as f64 / 1024.,
-            self.percent()
-        )
+        let free = crate::text::size((self.available_mib as u64) << 20);
+        if self.under_pressure() {
+            format!("Memory low, {free} free")
+        } else {
+            format!("{free} free")
+        }
     }
 }
 #[test]
@@ -103,13 +95,28 @@ fn memory_boundaries() {
         commit_mib: 8499,
         limit_mib: 10000,
     };
-    assert_eq!(m.warning(), "RAM");
+    assert!(!m.under_pressure());
+    assert_eq!(m.tip(), "5.0 GB free");
     m.commit_mib += 1;
-    assert_eq!(m.warning(), "High commit");
+    assert!(m.under_pressure());
     m.available_mib -= 1;
-    assert_eq!(m.warning(), "Low RAM + high commit");
+    assert!(m.under_pressure());
     m.commit_mib -= 1;
-    assert_eq!(m.warning(), "Low RAM");
+    assert!(m.tip().starts_with("Memory low"));
+}
+
+/// Time since the last keyboard or mouse input in this session.
+pub fn input_idle_ms() -> Option<u64> {
+    use windows_sys::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    (unsafe { GetLastInputInfo(&mut info) } != 0)
+        .then(|| u64::from(unsafe { GetTickCount() }.wrapping_sub(info.dwTime)))
 }
 
 use std::os::windows::io::{AsRawHandle, OwnedHandle};

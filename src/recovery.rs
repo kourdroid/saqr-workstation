@@ -198,15 +198,9 @@ impl Recovery {
         if self.restored + self.denied == 0 {
             return None;
         }
-        let mut s = format!(
-            "SAQR stopped unexpectedly last time. I put {} threads back to normal priority.",
-            self.restored
-        );
+        let mut s = format!("Recovered from a crash, {} changes undone", self.restored);
         if self.denied > 0 {
-            s.push_str(&format!(
-                " Windows denied {}. I’ll try those once more at the next start.",
-                self.denied
-            ));
+            s.push_str(&format!(", {} left to retry", self.denied));
         }
         Some(s)
     }

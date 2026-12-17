@@ -40,21 +40,18 @@ pub(super) fn run(stop: &AtomicBool) -> std::io::Result<String> {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    let (last, skipped) = writes()?;
-    let elapsed = start.elapsed().as_secs_f64();
-    let (top, pairs) = compare(&first, &last);
-    let mut out = format!(
-        "Over {elapsed:.1}s I compared {pairs} processes. {skipped} were inaccessible at the end."
-    );
+    let (last, _) = writes()?;
+    let (top, _) = compare(&first, &last);
+    let mut out = String::from("Last 5 seconds");
     if let Some([_, Some(rate), _, _]) = counters.as_ref().map(Counters::collect) {
-        let _ = write!(out, "  •  Disk writes {:.1} MiB/s", rate / 1048576.);
+        let _ = write!(out, "  ·  {:.1} MB/s written", rate / 1048576.);
     }
     for (i, d) in free.iter().enumerate() {
         let end = disk(b'C' + i as u8);
         if d.total > 0 && d.total == end.total && d.free.saturating_sub(end.free) >= 1 << 20 {
             let _ = write!(
                 out,
-                "  •  {}: lost {:.1} MiB",
+                "  ·  {}: {:.1} MB less free",
                 ["C", "D"][i],
                 (d.free - end.free) as f64 / 1048576.
             );

@@ -32,16 +32,16 @@ pub const GIB: u64 = 1 << 30;
 pub const LOW: u64 = 30 * GIB;
 pub const CRITICAL: u64 = 10 * GIB;
 pub const NAMES: [&str; 10] = [
-    "Node compiler",
-    "Jest tests",
-    "Go compiler",
+    "Node cache",
+    "Jest cache",
+    "Go cache",
     "Expo downloads",
     "Code indexes",
     "NVIDIA downloads",
     "SAQR recordings",
     "Codex history",
     "OpenCode history",
-    "Docker virtual disk",
+    "Docker",
 ];
 const COUNT: usize = NAMES.len();
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
@@ -485,8 +485,8 @@ impl Monitor {
         if self.inspect.as_ref().is_some_and(|j| j.is_finished()) {
             let result = match self.inspect.take().unwrap().join() {
                 Ok(Ok(v)) if !v.is_empty() => v,
-                Ok(Ok(_)) => "I stopped the check to make room for other work.".into(),
-                _ => "Windows could not complete this check.".into(),
+                Ok(Ok(_)) => "Stopped, your PC was busy".into(),
+                _ => "Check failed".into(),
             };
             if self.insights.active == "development" {
                 self.insights.reviewed = at;
@@ -592,15 +592,15 @@ impl Monitor {
                         }
                         self.notice = if d.to_critical > 0 {
                             Some(format!(
-                                "{}: could fall below 10 GiB free in about {} min at this pace.",
+                                "{}: almost full in about {} min",
                                 ["C", "D"][i],
                                 d.to_critical
                             ))
                         } else {
                             Some(format!(
-                                "{}: has {:.1} GiB free. Open Storage in SAQR Studio to see what grew.",
+                                "{}: {} free",
                                 ["C", "D"][i],
-                                d.free as f64 / GIB as f64
+                                crate::text::size(d.free)
                             ))
                         };
                     }

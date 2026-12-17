@@ -85,6 +85,9 @@ pub fn foreground() -> (u32, Image) {
         (pid, path)
     }
 }
+pub fn front_window() -> isize {
+    unsafe { GetForegroundWindow() as isize }
+}
 fn priority(t: &OwnedHandle) -> i32 {
     unsafe { GetThreadPriority(t.as_raw_handle()) }
 }
@@ -92,8 +95,8 @@ fn set(t: &OwnedHandle, level: i32) -> bool {
     unsafe { SetThreadPriority(t.as_raw_handle(), level) != 0 }
 }
 
-use crate::pressure::{DISCOVERY, Demand};
-use saqr::workload::Profile;
+use crate::pressure::{Demand, THREADS};
+use saqr::{brain::Tuning, scene::Scene};
 use std::time::Instant;
 // A cycle or an implausibly deep chain is ambiguous. Skip that candidate.
 fn reaches(tree: &HashMap<u32, u32>, mut id: u32, target: u32) -> bool {
@@ -123,6 +126,7 @@ fn foreground_family_and_bad_snapshot() {
     assert!(!protected(&t, 2, 5));
 }
 struct Worker {
+    born: u64,
     handle: OwnedHandle,
     demand: Demand,
 }
@@ -142,6 +146,13 @@ impl Recent {
             self.0.remove(0);
         }
         self.0.push((pid, now));
+    }
+    fn pids(&self, now: Instant) -> Vec<u32> {
+        self.0
+            .iter()
+            .filter(|(_, at)| now.duration_since(*at).as_secs() < 120)
+            .map(|&(pid, _)| pid)
+            .collect()
     }
     fn protects(&self, parents: &HashMap<u32, u32>, pid: u32) -> bool {
         self.0
@@ -201,14 +212,19 @@ fn apply_lowered(
     }
     Some(applied)
 }
+/// The app in front, as permission checks need to know it.
+pub struct Focus<'a> {
+    pub pid: u32,
+    pub gaming: bool,
+    pub waiting: bool,
+    pub games: &'a [String],
+}
 pub struct Policy {
     pub changes: Changes,
     pub retry: Option<(u32, u32)>,
-    pub released: std::collections::BTreeMap<u32, Changes>,
     recent: Recent,
     workers: Paths,
     desktop: Paths,
-    names: Paths,
     candidates: HashMap<u32, Worker>,
     discovery: Option<Instant>,
     thread_refresh: Option<Instant>,
@@ -222,18 +238,11 @@ pub struct Policy {
 }
 impl Policy {
     pub fn new(workers: Paths, desktop: Paths) -> Self {
-        let names = workers
-            .iter()
-            .chain(&desktop)
-            .map(|p| p.rsplit(|&x| x == 92).next().unwrap_or_default().to_vec())
-            .collect();
         Self {
             workers,
             changes: Changes::default(),
             retry: None,
-            released: Default::default(),
             desktop,
-            names,
             candidates: HashMap::new(),
             recent: Recent::default(),
             discovery: None,
@@ -310,7 +319,6 @@ impl Policy {
                 return true;
             }
             if wait == WAIT_OBJECT_0 {
-                self.released.entry(pid).or_default().ended += 1;
                 self.changes.ended += 1;
                 return false;
             }
@@ -324,7 +332,6 @@ impl Policy {
                         return true;
                     }
                     if set(t, THREAD_PRIORITY_NORMAL) {
-                        self.released.entry(pid).or_default().restored += 1;
                         self.changes.restored += 1;
                         false
                     } else {
@@ -345,8 +352,6 @@ impl Policy {
         // Remember outside changes for the entire game session, including relief periods.
         for id in external {
             if let Some(lowered) = self.changed.remove(&id) {
-                let pid = lowered.pid;
-                self.released.entry(pid).or_default().external += 1;
                 self.changes.external += 1;
                 self.overrides.insert(id, lowered.handle);
             }
@@ -400,41 +405,42 @@ impl Policy {
             self.sync_ledger();
         }
     }
+    pub fn approve(&mut self, path: &str) {
+        for list in [&mut self.workers, &mut self.desktop] {
+            list.push(path.encode_utf16().collect());
+        }
+    }
+    pub fn approved(&self, gaming: bool) -> Vec<String> {
+        let list = if gaming { &self.workers } else { &self.desktop };
+        list.iter().map(|p| String::from_utf16_lossy(p)).collect()
+    }
+    pub fn recent(&self) -> Vec<u32> {
+        self.recent.pids(Instant::now())
+    }
     pub fn desktop_enabled(&self) -> bool {
         !self.desktop.is_empty()
     }
-    pub fn sample(&mut self, host: Option<f64>, desktop: Option<u32>, profile: Profile) {
-        let gaming = profile == Profile::Gaming;
-        if let Some(pid) = desktop {
-            let mut shell = 0;
-            unsafe {
-                GetWindowThreadProcessId(GetShellWindow(), &mut shell);
-            }
-            self.recent.touch(pid, shell, Instant::now());
+    pub fn touch(&mut self, pid: u32) {
+        let mut shell = 0;
+        unsafe {
+            GetWindowThreadProcessId(GetShellWindow(), &mut shell);
         }
+        self.recent.touch(pid, shell, Instant::now());
+    }
+    pub fn sample(&mut self, host: Option<f64>, tuning: &Tuning, scene: &mut Scene, front: Focus) {
+        use crate::pressure::{DesktopScan, desktop_scan};
         let now = Instant::now();
         let age = self.discovery.map(|last| now.duration_since(last));
-        let hot = host.is_some_and(|v| v >= f64::from(profile.cpu()));
-        let discover = if gaming {
-            age.is_none_or(|a| {
-                a >= if hot {
-                    std::time::Duration::from_secs(5)
-                } else {
-                    DISCOVERY
-                }
-            })
-        } else {
-            use crate::pressure::{DesktopScan, desktop_scan};
-            match desktop_scan(age, hot, self.candidates.is_empty()) {
-                DesktopScan::Discover => true,
-                DesktopScan::Reuse => false,
-                DesktopScan::Idle if self.count() > 0 => false,
-                DesktopScan::Idle => {
-                    self.candidates.clear();
-                    self.discovery = None;
-                    self.overrides.retain(|_, t| alive(t));
-                    return;
-                }
+        let hot = host.is_some_and(|v| v >= tuning.enter_cpu);
+        let discover = match desktop_scan(age, hot, self.candidates.is_empty()) {
+            DesktopScan::Discover => true,
+            DesktopScan::Reuse => false,
+            DesktopScan::Idle if self.count() > 0 => false,
+            DesktopScan::Idle => {
+                self.candidates.clear();
+                self.discovery = None;
+                self.overrides.retain(|_, t| alive(t));
+                return;
             }
         };
         self.candidates.retain(|_, p| {
@@ -442,7 +448,7 @@ impl Policy {
                 && unsafe { GetPriorityClass(p.handle.as_raw_handle()) == NORMAL_PRIORITY_CLASS }
         });
         if discover {
-            self.discover(desktop, profile);
+            self.discover(scene, &front, now);
             self.discovery = Some(now);
         }
         let mut entered = false;
@@ -451,7 +457,7 @@ impl Policy {
                 return false;
             };
             let previous = worker.demand.restrained;
-            worker.demand.sample(now, value, host);
+            worker.demand.sample(now, value, host, tuning);
             entered |= !previous && worker.demand.restrained;
             true
         });
@@ -460,52 +466,39 @@ impl Policy {
         // process needs immediate service, existing ones can share the next pass.
         if self.busy() != 0 && (entered || self.thread_refresh.is_none_or(|at| now >= at)) {
             // A slow scan may outlive a focus change.
-            if desktop.is_some_and(|pid| foreground().0 != pid) {
+            if foreground().0 != front.pid {
                 self.restore();
                 return;
             }
             self.lower_threads();
-            self.thread_refresh = Some(now + DISCOVERY);
+            self.thread_refresh = Some(now + THREADS);
         }
     }
-    fn discover(&mut self, desktop: Option<u32>, profile: Profile) {
-        let gaming = profile == Profile::Gaming;
-        if self.names.is_empty() {
+    fn discover(&mut self, scene: &mut Scene, front: &Focus, now: Instant) {
+        let approved = self.approved(front.gaming);
+        if approved.is_empty() || scene.ensure(front.games, now).is_err() {
+            self.candidates.clear();
             return;
         }
         self.discoveries += 1;
-        // Only refresh the process list. Keep validated process handles between samples.
+        let recent = self.recent.pids(now);
+        let allowed = scene.allowed(&approved, front.games, front.pid, &recent, front.waiting);
+        self.candidates
+            .retain(|pid, w| allowed.get(pid).is_some_and(|id| id.born == w.born));
+        let paths = if front.gaming {
+            &self.workers
+        } else {
+            &self.desktop
+        };
         unsafe {
             let me = GetCurrentProcessId();
             let mut session = 0;
             if ProcessIdToSessionId(me, &mut session) == 0 {
                 return;
             }
-            let Some(snapshot) = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else {
-                return;
-            };
-            let snap = snapshot.as_raw_handle();
-            let mut pe = PROCESSENTRY32W {
-                dwSize: size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-            let mut parents = HashMap::new();
-            let paths = if !gaming {
-                &self.desktop
-            } else {
-                &self.workers
-            };
-            let mut more = Process32FirstW(snap, &mut pe);
-            while more != 0 {
-                let pid = pe.th32ProcessID;
-                if desktop.is_some() {
-                    parents.insert(pid, pe.th32ParentProcessID);
-                }
-                let name = pe.szExeFile.split(|&x| x == 0).next().unwrap_or_default();
+            for (&pid, id) in allowed.iter().filter(|(pid, _)| **pid != me) {
                 let mut other = 0;
-                if pid != me
-                    && matches(&self.names, name, false)
-                    && !self.candidates.contains_key(&pid)
+                if !self.candidates.contains_key(&pid)
                     && let Some(p) = owned(OpenProcess(
                         PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                         0,
@@ -515,25 +508,18 @@ impl Policy {
                     && other == session
                     && GetPriorityClass(p.as_raw_handle()) == NORMAL_PRIORITY_CLASS
                     && matches(paths, &image(&p), false)
+                    && recovery::process_creation(&p) == Some(id.born)
                     && alive(&p)
                 {
                     self.candidates.insert(
                         pid,
                         Worker {
+                            born: id.born,
                             handle: p,
-                            demand: Demand::new(profile),
+                            demand: Demand::default(),
                         },
                     );
                 }
-                more = Process32NextW(snap, &mut pe);
-            }
-            if let Some(front) = desktop {
-                if GetLastError() != ERROR_NO_MORE_FILES {
-                    self.candidates.clear();
-                }
-                self.candidates.retain(|&pid, _| {
-                    !protected(&parents, front, pid) && !self.recent.protects(&parents, pid)
-                });
             }
         }
     }
@@ -650,24 +636,25 @@ impl Policy {
     }
     pub fn trim(&self, item: &saqr::review::Idle) -> String {
         let Some(p) = self.idle_handle(item, true) else {
-            return "I skipped the trim. The worker changed, became active, or Windows denied access.".into();
+            return "Nothing freed. The app is in use again.".into();
         };
         let Some(before) = private_mib(&p).filter(|n| *n >= 512) else {
-            return "I skipped the trim. I couldn’t confirm 512 MiB of private RAM.".into();
+            return "Nothing freed. The app uses less memory now.".into();
         };
         if unsafe {
             windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(p.as_raw_handle())
         } == 0
         {
-            return "Windows declined the trim. I won’t retry automatically.".into();
+            return "Nothing freed. Windows refused.".into();
         }
-        let app = saqr::review::display(&item.name);
+        let app = saqr::text::app(&item.name);
         match private_mib(&p) {
             Some(after) => format!(
-                "{app} (PID {}) used {before} MiB before the trim and {after} MiB just after. It can reload pages as needed.",
-                item.pid
+                "{app}: {} to {}",
+                saqr::text::size((before as u64) << 20),
+                saqr::text::size((after as u64) << 20)
             ),
-            None => format!("Windows trimmed {app}. I couldn’t measure its RAM afterward."),
+            None => format!("{app}: memory freed"),
         }
     }
 }

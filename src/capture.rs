@@ -63,13 +63,13 @@ impl Capture {
     }
     pub fn label(&self) -> &'static str {
         if self.running() {
-            "SAQR Lab recording..."
+            "Recording"
         } else if self.deadline.is_some() {
-            "Cancel pending game sample"
+            "Cancel recording"
         } else if self.failed {
-            "Lab failed | Record on next game focus"
+            "Record next game (last one failed)"
         } else {
-            "Record 60s on next game focus"
+            "Record next game"
         }
     }
     pub fn toggle(&mut self) {

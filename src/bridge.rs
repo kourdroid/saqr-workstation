@@ -64,15 +64,14 @@ pub struct Bridge {
     intervals: Intervals,
     previous: crate::policy::Changes,
     since: Instant,
-    last_action: String,
     last_game: bool,
-    games: u64,
     pub controls: mpsc::Receiver<(u8, u128)>,
     data: Arc<Mutex<Feed>>,
     prior: BTreeMap<u32, (usize, String)>,
     last: String,
     last_lab: String,
     last_mode: Option<&'static str>,
+    last_situation: saqr::brain::Situation,
 }
 #[derive(Default)]
 struct Feed {
@@ -83,6 +82,8 @@ struct Feed {
 }
 pub struct Update<'a> {
     pub focus: Option<saqr::activity::Focus>,
+    pub decision: &'a saqr::brain::Decision,
+    pub suggest: &'a crate::suggest::Suggest,
     pub storage: &'a saqr::storage::Monitor,
     pub review: &'a crate::memory_check::Check,
     pub sessions: &'a saqr::session::Sessions,
@@ -132,14 +133,13 @@ impl Bridge {
             intervals: Intervals::default(),
             previous: Default::default(),
             since: Instant::now(),
-            last_action: String::new(),
             last_game: false,
-            games: 0,
             data,
             prior: BTreeMap::new(),
             last: String::new(),
             last_lab: String::new(),
             last_mode: None,
+            last_situation: Default::default(),
         }
     }
     pub fn log(&self, title: &str, detail: &str) {
@@ -192,6 +192,22 @@ impl Bridge {
         feed.status.push_str(&self.tracker.activity.encode());
         feed.status
             .push_str(&format!("J\t{}\t{}\n", u.frames_enabled, u.recorder_id));
+        let d = u.decision;
+        feed.status.push_str(&format!(
+            "N\t{:?}\t{}\t{}\n",
+            d.situation,
+            d.tuning
+                .map(|t| format!("{:.0}", t.enter_cpu))
+                .unwrap_or_default(),
+            d.reason
+        ));
+        u.suggest.publish(&mut feed.status);
+        if u.focus.is_some() && d.situation != self.last_situation {
+            self.last_situation = d.situation;
+            if let Some(note) = situation(d.situation) {
+                push(&mut feed.events, format!("E\t{now}\tAuto\t{note}\n"), 64);
+            }
+        }
         let c = p.changes;
         debug_assert_eq!(
             c.lowered,
@@ -229,89 +245,54 @@ impl Bridge {
             feed.status.push_str("D\tfailed\n");
         }
         if u.game && !self.last_game {
-            self.games += 1;
             push(
                 &mut feed.events,
                 format!(
-                    "E\t{now}\tGame in focus\t{} matched the configured games list.\n",
-                    u.foreground
+                    "E\t{now}\tGame\tPlaying {}\n",
+                    saqr::text::app(u.foreground)
                 ),
                 64,
             );
         }
         self.last_game = u.game;
-        if let Some((pid, code)) = p.retry {
-            let reason = if code == 5 {
-                "Windows denied access".to_string()
-            } else {
-                format!("Windows returned error {code}")
-            };
-            feed.status.push_str(&format!(
-                "Z\t{reason} for PID {pid}. I’ll retry the priority check.\n"
-            ));
+        if p.retry.is_some() {
+            feed.status
+                .push_str("Z\tWindows blocked a change. Trying again.\n");
         } else if p.ledger_failed {
-            feed.status.push_str(
-                "Z\tI can’t save saqr-lowered.txt, so I’m not lowering any priorities. Check the SAQR folder and free space.\n",
-            );
-        }
-        for (pid, changes) in &p.released {
-            let label = self
-                .prior
-                .get(pid)
-                .map(|(_, s)| s.as_str())
-                .unwrap_or("Background app");
-            let note = format!(
-                "{} restored, {} finished on their own, {} changed elsewhere.",
-                changes.restored, changes.ended, changes.external
-            );
-            push(
-                &mut feed.events,
-                format!("E\t{now}\t{label} / PID {pid}\t{note}\n"),
-                64,
-            );
+            feed.status
+                .push_str("Z\tCannot write to the SAQR folder. Check free space.\n");
         }
         let restored = c.restored - self.previous.restored;
         let ended = c.ended - self.previous.ended;
         let external = c.external - self.previous.external;
         if restored + ended + external > 0 {
-            let mut notes = Vec::new();
-            if restored > 0 {
-                notes.push(format!("Restored normal priority on {restored} threads"));
-            }
-            if ended > 0 {
-                notes.push(format!("{ended} threads no longer active"));
-            }
-            if external > 0 {
-                notes.push(format!("Respected {external} outside changes"));
-            }
-            self.last_action = notes.join(". ");
+            let note = if restored > 0 {
+                "Full speed restored"
+            } else {
+                "Background work finished"
+            };
             push(
                 &mut feed.events,
-                format!("E\t{now}\tReleased threads\t{}.\n", self.last_action),
+                format!("E\t{now}\tReleased\t{note}\n"),
                 64,
             );
         }
         if c.lowered > self.previous.lowered {
             let groups = p.adjusted();
-            let target = if groups.len() == 1 {
-                p.worker_label(*groups.first_key_value().unwrap().0)
-            } else {
-                "background workers".into()
+            let names: std::collections::BTreeSet<_> = groups
+                .keys()
+                .map(|pid| saqr::text::app(&p.worker_label(*pid)))
+                .collect();
+            let target = match names.len() {
+                1 => names.into_iter().next().unwrap_or_default(),
+                n => format!("{n} apps"),
             };
-            self.last_action = format!(
-                "Lowered priority on {} threads in {} at {cpu}% CPU",
-                c.lowered - self.previous.lowered,
-                target
-            );
-            push(
-                &mut feed.events,
-                format!("E\t{now}\tPriority changed\t{}.\n", self.last_action),
-                64,
-            );
+            let note = format!("Slowed {target}, CPU at {}%", u.cpu.unwrap_or(0.).round());
+            push(&mut feed.events, format!("E\t{now}\tSlowed\t{note}\n"), 64);
         }
         self.previous = c;
         feed.status.push_str(&format!(
-            "I\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "I\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             self.since.elapsed().as_secs(),
             self.intervals.runs,
             seconds,
@@ -319,68 +300,43 @@ impl Bridge {
             c.restored,
             c.ended,
             c.external,
-            self.games,
-            self.last_action,
-            p.discoveries
         ));
         if u.tick {
             push(&mut feed.history, format!("H\t{now}\t{cpu}\t{mem}\n"), 90);
         }
         if self.last != u.state {
-            let reason = match u.state {
-                "Paused" => "Pause requested. Restoring managed priorities.",
-                "Work - observing" => "Watching for sustained desktop contention.",
-                "Game - observing" if !u.game => {
-                    "Gaming rules active. No configured game in focus."
-                }
-                "Game - observing" => "Game detected. Watching background demand.",
-                "Work - regulating"
-                    if saqr::workload::Profile::select(u.foreground, u.mode, u.game)
-                        == saqr::workload::Profile::Focus =>
-                {
-                    "Your active app qualified for earlier help. CPU reached 85% and a background worker used half a core for three readings."
-                }
-                "Work - regulating" => {
-                    "CPU at least 90% and worker at least 0.50 core over three samples."
-                }
-                "Game - regulating" => {
-                    "CPU at least 80% and worker at least 0.25 core over two samples."
-                }
-                "Restoring" => "Retrying pending priority restoration.",
-                _ => "No active scheduling profile.",
+            let note = match (self.last.as_str(), u.state) {
+                (_, "Paused") => Some("Paused"),
+                ("Paused", _) => Some("Resumed"),
+                _ => None,
             };
-            push(
-                &mut feed.events,
-                format!("E\t{now}\t{}\t{reason}\n", u.state),
-                64,
-            );
+            if let Some(note) = note {
+                push(&mut feed.events, format!("E\t{now}\tState\t{note}\n"), 64);
+            }
             self.last = u.state.into();
         }
         if self.last_mode.replace(u.mode).is_some_and(|m| m != u.mode) {
             push(
                 &mut feed.events,
-                format!(
-                    "E\t{now}\tMode selected\t{} selected from Studio or the tray.\n",
-                    u.mode
-                ),
+                format!("E\t{now}\tMode\t{} mode\n", u.mode),
                 64,
             );
         }
         if self.last_lab != u.lab {
             let note = match (self.last_lab.as_str(), u.lab) {
-                (_, "armed") => Some("Waiting up to five minutes for game focus."),
-                (_, "running") => Some("Recording a diagnostic on this laptop."),
-                (_, "frames") => Some("Recording your game’s frame times and system load."),
-                ("frames", "idle") => Some("Game report saved. Open Lab for frame times."),
-                (_, "failed") => Some("Recording failed. Check the local Lab installation."),
-                ("running", "idle") => Some("Capture complete. Open Lab to view the report."),
-                ("armed", "idle") => Some("Pending capture cancelled or expired."),
+                (_, "armed") => Some("Waiting for your game"),
+                (_, "running") => Some("Recording"),
+                (_, "frames") => Some("Recording your game"),
+                ("frames", "idle") => Some("Game report saved"),
+                (_, "failed") => Some("Recording failed"),
+                ("running", "idle") => Some("Recording saved"),
+                ("armed", "idle") => Some("Recording cancelled"),
                 _ => None,
             };
             if let Some(detail) = note {
                 push(
                     &mut feed.events,
-                    format!("E\t{now}\tSAQR Lab\t{detail}\n"),
+                    format!("E\t{now}\tRecording\t{detail}\n"),
                     64,
                 )
             }
@@ -394,33 +350,25 @@ impl Bridge {
                 .get(&pid)
                 .map(|x| x.1.clone())
                 .unwrap_or_else(|| p.worker_label(pid));
-            if self.prior.get(&pid).map(|x| x.0) != Some(n) {
-                push(
-                    &mut feed.events,
-                    format!(
-                        "E\t{now}\t{label} / PID {pid}\t{n} threads managed at below normal priority. System CPU {cpu}%.\n"
-                    ),
-                    64,
-                );
-            }
             if next.len() < 128 {
                 feed.active.push_str(&format!("A\t{pid}\t{n}\t{label}\n"));
             }
             next.insert(pid, (n, label));
         }
-        for (pid, (_, label)) in &self.prior {
-            if !next.contains_key(pid) && !p.released.contains_key(pid) {
-                push(
-                    &mut feed.events,
-                    format!(
-                        "E\t{now}\t{label} / PID {pid}\tNo threads remain under SAQR control.\n"
-                    ),
-                    64,
-                );
-            }
-        }
         self.prior = next;
     }
+}
+fn situation(s: saqr::brain::Situation) -> Option<&'static str> {
+    use saqr::brain::Situation::*;
+    Some(match s {
+        Gaming => "Switched to gaming",
+        Developing => "Switched to coding",
+        Creating => "Switched to creative work",
+        Desktop => "Switched to everyday use",
+        Reading => "Quiet moment, everything at full speed",
+        Away => "You stepped away, everything at full speed",
+        Unknown => return None,
+    })
 }
 fn peer(pid: u32) -> bool {
     unsafe {
@@ -477,8 +425,9 @@ fn serve(hwnd: usize, tx: mpsc::SyncSender<(u8, u128)>, data: Arc<Mutex<Feed>>) 
                 && pipe.read_exact(&mut cmd).is_ok()
             {
                 let mut token = [0u8; 16];
-                let trim = cmd[0] == b'L' && pipe.read_exact(&mut token).is_ok();
-                if (trim
+                let targeted =
+                    matches!(cmd[0], b'L' | b'K' | b'Q') && pipe.read_exact(&mut token).is_ok();
+                if (targeted
                     || matches!(
                         cmd[0],
                         b'P' | b'R'

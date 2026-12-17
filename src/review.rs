@@ -74,31 +74,7 @@ fn user_app(name: &str) -> bool {
             | "cursor.exe"
     )
 }
-pub fn display(name: &str) -> String {
-    match name {
-        "chrome.exe" => "Chrome".into(),
-        "brave.exe" => "Brave".into(),
-        "firefox.exe" => "Firefox".into(),
-        "node.exe" => "Node.js".into(),
-        "vmmemwsl" | "vmmemwsl.exe" => "WSL".into(),
-        "msedge.exe" => "Edge".into(),
-        "code.exe" => "VS Code".into(),
-        "t3 code (beta).exe" | "t3 code.exe" => "T3 Code".into(),
-        other => other
-            .trim_end_matches(".exe")
-            .chars()
-            .filter(|c| !c.is_control() && *c != '|')
-            .take(54)
-            .collect(),
-    }
-}
-fn size(bytes: u64) -> String {
-    if bytes >= 1024 * MIB {
-        format!("{:.1} GiB", bytes as f64 / (1024 * MIB) as f64)
-    } else {
-        format!("{} MiB", bytes / MIB)
-    }
-}
+use crate::text::{app, size};
 #[derive(Debug)]
 pub struct Report {
     pub available: Option<usize>,
@@ -129,7 +105,11 @@ impl History {
             .filter(|(n, _)| *n >= 2)
             .max_by_key(|(n, _)| *n)
         {
-            report.notes.push(format!("{} grew by at least 64 MiB in {n} of my last {} checks. If this continues, review what’s open there.",display(name),self.0.len()));
+            report.notes.push(format!(
+                "{} grew in {n} of the last {} checks",
+                app(name),
+                self.0.len()
+            ));
         }
     }
 }
@@ -216,67 +196,49 @@ fn analyze(points: &[Point; 4]) -> Report {
         .filter(|m| m.under_pressure())
         .count();
     let available = last.memory.map(|m| m.available_mib);
-    let status = if low > 0 {
-        format!("Memory ran low in {low} of 4 readings.")
-    } else if points.iter().any(|p| p.memory.is_none()) {
-        "Some memory readings were missing.".into()
-    } else {
-        "Memory stayed above the warning level.".into()
-    };
-    let change = match first.memory.zip(last.memory) {
-        Some((a, b)) => {
-            let delta = b.available_mib as i64 - a.available_mib as i64;
-            if delta.unsigned_abs() < 16 {
-                "Available RAM changed by less than 16 MiB.".into()
-            } else {
-                format!(
-                    "Windows had {} {} available at the end.",
-                    size(delta.unsigned_abs() * MIB),
-                    if delta > 0 { "more" } else { "less" }
-                )
-            }
-        }
-        None => String::new(),
-    };
-    notes.push(format!("{status} {change}").trim().into());
-    notes.push(match rising {
-        Some((bytes, name)) => format!(
-            "{} used {} more RAM, growing at every check. Check again before assuming a leak.",
-            display(name),
-            size(bytes)
-        ),
-        None if compared == 0 => {
-            "I couldn’t reliably match any apps across all four readings.".into()
-        }
-        None => format!("I tracked {compared} app groups. None grew steadily by 64 MiB or more."),
+    let change = first.memory.zip(last.memory).and_then(|(a, b)| {
+        let delta = b.available_mib as i64 - a.available_mib as i64;
+        (delta.unsigned_abs() >= 16).then(|| {
+            format!(
+                "{} {} free",
+                size(delta.unsigned_abs() * MIB),
+                if delta > 0 { "more" } else { "less" }
+            )
+        })
     });
+    let status = if low > 0 {
+        "Memory ran low".to_string()
+    } else if points.iter().any(|p| p.memory.is_none()) {
+        "Some readings missing".into()
+    } else {
+        "Memory is fine".into()
+    };
+    notes.push(match change {
+        Some(change) => format!("{status}, {change}"),
+        None => status,
+    });
+    if let Some((bytes, name)) = rising {
+        notes.push(format!("{} keeps growing: +{}", app(name), size(bytes)));
+    } else if compared == 0 {
+        notes.push("No app could be compared".into());
+    } else {
+        notes.push("No app keeps growing".into());
+    }
     if let Some((bytes, name)) = quiet {
-        notes.push(format!("{} held {} with little processor use. If you’re done with it, save your work before closing it.",display(name),size(bytes)));
+        notes.push(format!("{} is idle: {}", app(name), size(bytes)));
     }
     if let Some((bytes, name)) = jump
         && rising.is_none_or(|(_, app)| app != name)
     {
-        notes.push(format!(
-            "{} used {} more RAM at the end. That total includes helpers that started or stopped.",
-            display(name),
-            size(bytes)
-        ));
+        notes.push(format!("{} jumped: +{}", app(name), size(bytes)));
     }
     if let Some((bytes, name)) = promised {
-        notes.push(format!(
-            "Windows set aside {} more memory for {}. Some may be on disk.",
-            size(bytes),
-            display(name)
-        ));
+        notes.push(format!("{} reserved {} more", app(name), size(bytes)));
     }
     if let Some((name, g)) = last.apps.groups.iter().max_by_key(|(_, g)| g.resident)
         && g.resident >= 1024 * MIB
     {
-        notes.push(format!(
-            "{} used the most private RAM I could see at the end ({}).",
-            display(name),
-            size(g.resident)
-        ));
+        notes.push(format!("{} uses the most: {}", app(name), size(g.resident)));
     }
     idle.sort_by_key(|x| std::cmp::Reverse(x.bytes));
     Report {
@@ -355,9 +317,9 @@ mod tests {
     fn successive_growth_and_quiet_app() {
         let p = [920, 955, 999, 1020].map(sample);
         let r = analyze(&p);
-        assert!(r.notes[0].contains("1 of 4"));
-        assert!(r.notes[1].contains("100 MiB"));
-        assert!(r.notes[2].contains("little processor"));
+        assert!(r.notes[0].contains("ran low"));
+        assert!(r.notes[1].contains("100 MB"));
+        assert!(r.notes[2].contains("idle"));
     }
     #[test]
     fn pid_reuse_and_partial_visibility() {
@@ -368,7 +330,7 @@ mod tests {
         ] {
             p[1].apps.groups.get_mut("brave.exe").unwrap().members = members;
             let r = analyze(&p);
-            assert!(r.notes[1].contains("couldn’t"));
+            assert!(r.notes[1].contains("could be compared"));
         }
     }
     #[test]
@@ -382,9 +344,9 @@ mod tests {
             .members
             .insert((42, 1), 12_000_000);
         let r = analyze(&p);
-        assert!(r.notes.iter().any(|x| x.contains("helpers")));
+        assert!(r.notes.iter().any(|x| x.contains("jumped")));
         assert!(r.notes[0].contains("missing"));
-        assert!(r.notes[1].contains("None grew"));
+        assert!(r.notes[1].contains("No app keeps"));
     }
     #[test]
     fn changing_helpers_and_repeated_growth_are_distinct_from_a_leak() {
@@ -394,7 +356,7 @@ mod tests {
         for n in 1..=8 {
             let mut r = analyze(&points);
             h.remember(&mut r);
-            assert!(r.notes.iter().any(|x| x.contains("helpers")));
+            assert!(r.notes.iter().any(|x| x.contains("jumped")));
             assert_eq!(r.notes.iter().any(|x| x.contains("last")), n >= 2);
             assert!(r.idle.is_empty());
         }

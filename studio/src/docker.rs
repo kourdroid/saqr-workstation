@@ -1,5 +1,5 @@
 //! A single local Docker Desktop snapshot. Only an explicit inspection runs these tools.
-use crate::{feed::now, windows_dir};
+use crate::windows_dir;
 use std::{
     io::Read,
     os::windows::process::CommandExt,
@@ -15,7 +15,6 @@ pub struct Container {
     pub cpu: String,
 }
 pub struct Inspection {
-    pub time: u64,
     pub containers: Option<Vec<Container>>,
     pub available: Option<u64>,
     pub inactive: Option<u64>,
@@ -135,7 +134,6 @@ pub fn inspect() -> Inspection {
         Some(rows)
     });
     Inspection {
-        time: now(),
         containers,
         available: field(&info, "MemAvailable:").map(|n| n / 1024),
         inactive: field(&info, "Inactive(file):").map(|n| n / 1024),

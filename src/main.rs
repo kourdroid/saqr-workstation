@@ -3,7 +3,14 @@ mod bridge;
 mod capture;
 mod focus;
 mod memory_check;
-use saqr::{health, workload::Profile};
+mod suggest;
+use saqr::{
+    brain::{Brain, Decision, Front, Reading},
+    games::Detector,
+    health,
+    scene::Scene,
+    workload,
+};
 mod policy;
 mod pressure;
 mod recovery;
@@ -25,6 +32,7 @@ use windows_sys::{
     },
     w,
 };
+const LOOK_CPU: f64 = 45.;
 const TRAY: u32 = WM_APP + 1;
 const EXIT: u32 = WM_APP + 2;
 const REFRESH: u32 = WM_APP + 3;
@@ -97,7 +105,12 @@ struct App {
     active: bool,
     desktop: Option<u32>,
     mode: Mode,
-    profile: Profile,
+    gaming: bool,
+    brain: Brain,
+    detector: Detector,
+    scene: Scene,
+    suggest: suggest::Suggest,
+    started: std::time::Instant,
     watch: focus::Watch,
     interval: u32,
     meter: health::Meter,
@@ -107,6 +120,7 @@ struct App {
     review: memory_check::Check,
     capture: capture::Capture,
     bridge: bridge::Bridge,
+    state: &'static str,
     events: u64,
     ticks: u64,
     paused: bool,
@@ -117,6 +131,7 @@ impl App {
     fn refresh(&mut self, add: bool, tick: bool) {
         focus::acknowledge();
         let mut manual = false;
+        let mut approved = None;
         let mut trim = None;
         while let Ok((cmd, target)) = self.bridge.controls.try_recv() {
             match cmd {
@@ -128,6 +143,15 @@ impl App {
                 b'G' => self.mode = Mode::Gaming,
                 b'O' => self.mode = Mode::GamesOnly,
                 b'L' => trim = Some(target),
+                b'K' => {
+                    let (path, note) = self.suggest.allow(target);
+                    self.bridge.log("Suggestion", &note);
+                    approved = path;
+                }
+                b'Q' => {
+                    let note = self.suggest.dismiss(target);
+                    self.bridge.log("Suggestion", &note);
+                }
                 b'V' => manual = true,
                 b'F' => self.capture.set_frames(true),
                 b'N' => self.capture.set_frames(false),
@@ -138,40 +162,71 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(path) = approved {
+            self.policy.approve(&path);
+        }
         if tick {
             self.ticks += 1;
             self.meter.update();
         }
         let (pid, front) = policy::foreground();
-        let matched = policy::matches(&self.games, &front, false);
+        let listed = policy::matches(&self.games, &front, false);
+        let path = String::from_utf16_lossy(&front);
+        let found = (!listed).then(|| self.detector.check(&path, policy::front_window()));
+        let matched = listed || found.flatten().is_some();
         self.capture
-            .refresh(pid, matched, !self.paused && self.mode != Mode::Work);
+            .refresh(pid, listed, !self.paused && self.mode != Mode::Work);
         let foreground =
             String::from_utf16_lossy(front.rsplit(|&c| c == 92).next().unwrap_or_default())
                 .replace(['\t', '\r', '\n'], " ");
-        let profile = Profile::select(&foreground, self.mode.name(), matched);
-        let gaming = profile == Profile::Gaming;
+        let kind = workload::front(&foreground, self.mode.name(), matched);
+        let gaming = kind == Front::Game;
         let eligible = !self.paused
             && pid != 0
             && !front.is_empty()
             && self.mode.enabled(matched, self.policy.desktop_enabled());
         // A forced gaming profile still protects the foreground tree outside a known game.
         let desktop = (eligible && (!matched || !gaming)).then_some(pid);
-        if self.desktop != desktop || self.profile != profile {
-            self.profile = profile;
+        if self.desktop != desktop || self.gaming != gaming {
+            self.gaming = gaming;
             self.policy.restore();
             self.sessions.finish(self.policy.changes);
             self.active = false;
             self.desktop = desktop;
         }
         let memory = health::Memory::read();
+        let mut games: Vec<String> = self
+            .games
+            .iter()
+            .map(|p| String::from_utf16_lossy(p))
+            .collect();
+        if matched && !listed {
+            games.push(path);
+        }
+        if eligible && desktop.is_some() {
+            self.policy.touch(pid);
+        }
+        let decision = self.decide(pid, kind, tick && eligible, gaming, &games);
         match focus::decide(self.active, eligible, tick, self.policy.count() > 0) {
             focus::Action::Scan => {
                 if !self.active && !tick {
                     self.meter.update();
                 }
                 let baseline = (self.policy.changes, self.policy.count());
-                self.policy.sample(self.meter.cpu(), desktop, profile);
+                match decision.tuning {
+                    Some(tuning) => self.policy.sample(
+                        self.meter.cpu(),
+                        &tuning,
+                        &mut self.scene,
+                        policy::Focus {
+                            pid,
+                            gaming,
+                            waiting: matches!(kind, Front::Terminal | Front::Build),
+                            games: &games,
+                        },
+                    ),
+                    None => self.policy.restore(),
+                }
                 if matched {
                     self.sessions.sample(
                         baseline,
@@ -241,11 +296,20 @@ impl App {
         } else {
             "Ready"
         };
+        self.state = state;
         self.record_day(matched, memory);
         self.bridge.publish(bridge::Update {
             storage: &self.storage,
             review: &self.review,
-            focus: eligible.then(|| saqr::activity::Focus::new(&foreground, matched, profile)),
+            focus: eligible.then(|| {
+                saqr::activity::Focus::new(
+                    &foreground,
+                    matched,
+                    decision.tuning.map_or(90., |t| t.enter_cpu),
+                )
+            }),
+            decision: &decision,
+            suggest: &self.suggest,
             history_error: self.journal.failed,
             sessions: &self.sessions,
             state,
@@ -271,7 +335,6 @@ impl App {
             memory,
             tick,
         });
-        self.policy.released.clear();
         // Read-only diagnostics on the hidden window. No paths, process IDs or logs.
         let caption: Vec<u16> = format!(
             "SAQR {} | {state} | {} | events={} ticks={} scans={} lookups={} workers={} busy={} lowered={} recovered={} mode={}",
@@ -291,16 +354,14 @@ impl App {
         unsafe {
             SetWindowTextW(self.icon.hWnd, caption.as_ptr());
         }
-        let ram = memory
-            .map(health::Memory::tip)
-            .unwrap_or_else(|| "Memory unavailable".into());
-        let mut tip = format!("SAQR | {state} | {} lowered | {ram}", self.policy.count());
+        let ram = memory.map(health::Memory::tip).unwrap_or_default();
+        let mut tip = format!("SAQR {}", self.headline(state));
+        if !ram.is_empty() {
+            tip.push_str(&format!("\nMemory: {ram}"));
+        }
         let c = self.storage.view.disks[0];
         if c.low() {
-            tip.push_str(&format!(
-                " | C: {:.1} GiB free",
-                c.free as f64 / saqr::storage::GIB as f64
-            ));
+            tip.push_str(&format!("\nC: {} free", saqr::text::size(c.free)));
         }
         let mut buf = [0u16; 128];
         for (dst, ch) in buf.iter_mut().take(127).zip(tip.encode_utf16()) {
@@ -330,7 +391,7 @@ impl App {
             for (d, c) in info
                 .szInfoTitle
                 .iter_mut()
-                .zip("SAQR storage".encode_utf16())
+                .zip("Low disk space".encode_utf16())
             {
                 *d = c
             }
@@ -341,6 +402,59 @@ impl App {
                 Shell_NotifyIconW(NIM_MODIFY, &info);
             }
         }
+    }
+    fn headline(&self, state: &str) -> String {
+        match state {
+            "Paused" => "Paused".into(),
+            "Restoring" => "Restoring your apps".into(),
+            _ if self.policy.count() > 0 => format!(
+                "Slowing {} background {}",
+                self.policy.adjusted().len(),
+                if self.policy.adjusted().len() == 1 {
+                    "app"
+                } else {
+                    "apps"
+                }
+            ),
+            _ => "All clear".into(),
+        }
+    }
+    /// The process picture costs a few milliseconds, so it is only taken while it can matter.
+    fn decide(
+        &mut self,
+        pid: u32,
+        front: Front,
+        sample: bool,
+        gaming: bool,
+        games: &[String],
+    ) -> Decision {
+        let cpu = self.meter.cpu();
+        let seen = sample
+            && (self.policy.count() > 0 || cpu.is_some_and(|v| v >= LOOK_CPU))
+            && self.scene.ensure(games, std::time::Instant::now()).is_ok();
+        let decision = self.brain.decide(&Reading {
+            now_ms: self.started.elapsed().as_millis() as u64,
+            front,
+            cpu,
+            front_cores: if seen { self.scene.cores(pid) } else { None },
+            input_idle_ms: health::input_idle_ms(),
+            lowered: self.policy.count(),
+        });
+        if sample {
+            let contended = seen
+                && decision
+                    .tuning
+                    .zip(cpu)
+                    .is_some_and(|(t, v)| v >= t.enter_cpu);
+            let samples = if contended {
+                self.scene
+                    .samples(&self.policy.approved(gaming), pid, &self.policy.recent())
+            } else {
+                Vec::new()
+            };
+            self.suggest.observe(contended, &samples);
+        }
+        decision
     }
     fn record_day(&mut self, matched: bool, memory: Option<health::Memory>) {
         self.journal.observe(saqr::daily::Reading {
@@ -361,29 +475,14 @@ impl App {
             }
             AppendMenuW(menu, MF_STRING, 7, w!("Open SAQR Studio"));
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(menu, MF_GRAYED, 0, self.icon.szTip.as_ptr());
-            let mode = if self.watch.live() {
-                "Windows events"
-            } else {
-                "Polling fallback"
-            };
-            for label in [
-                format!("SAQR {} | {mode}", env!("CARGO_PKG_VERSION")),
-                self.meter
-                    .cpu()
-                    .map(|v| format!("CPU {v:.1}%"))
-                    .unwrap_or_else(|| "CPU sampling".into()),
-                self.sessions.label(),
-                format!(
-                    "{} workers tracked | {} above policy thresholds",
-                    self.policy.tracked(),
-                    self.policy.busy()
-                ),
-                format!(
-                    "{} focus updates | {} process scans | {} thread scans",
-                    self.events, self.policy.discoveries, self.policy.scans
-                ),
-            ] {
+            let mut status = vec![self.headline(self.state)];
+            if let Some(cpu) = self.meter.cpu() {
+                status.push(format!("CPU {cpu:.0}%"));
+            }
+            if let Some(m) = health::Memory::read() {
+                status.push(format!("Memory: {}", m.tip()));
+            }
+            for label in status {
                 let wide: Vec<_> = label.encode_utf16().chain([0]).collect();
                 AppendMenuW(menu, MF_GRAYED, 0, wide.as_ptr());
             }
@@ -395,14 +494,14 @@ impl App {
                 if self.paused {
                     w!("Resume")
                 } else {
-                    w!("Pause and restore")
+                    w!("Pause")
                 },
             );
             for (id, selection, name) in [
                 (8, Mode::Auto, w!("Auto")),
                 (9, Mode::Work, w!("Work")),
                 (10, Mode::Gaming, w!("Gaming")),
-                (5, Mode::GamesOnly, w!("Only when a game is focused")),
+                (5, Mode::GamesOnly, w!("Games only")),
             ] {
                 let flags = if self.mode == selection {
                     MF_CHECKED
@@ -430,10 +529,10 @@ impl App {
                     MF_STRING
                 },
                 6,
-                w!("Diagnose memory for 30s"),
+                w!("Check memory"),
             );
-            AppendMenuW(menu, MF_STRING, 2, w!("Open configuration folder"));
-            AppendMenuW(menu, MF_STRING, 3, w!("Exit and restore"));
+            AppendMenuW(menu, MF_STRING, 2, w!("Open SAQR folder"));
+            AppendMenuW(menu, MF_STRING, 3, w!("Exit"));
             let mut pt = POINT::default();
             GetCursorPos(&mut pt);
             // TrackPopupMenu runs a nested message pump. Do not leave workers
@@ -589,7 +688,12 @@ fn main() -> std::process::ExitCode {
             policy,
             desktop: None,
             mode: Mode::resume(std::env::args().nth(1).as_deref()),
-            profile: Profile::Work,
+            gaming: false,
+            brain: Brain::default(),
+            detector: Detector::new(),
+            scene: Scene::default(),
+            suggest: suggest::Suggest::new(dir),
+            started: std::time::Instant::now(),
             active: false,
             watch: focus::Watch::start(),
             interval: 0,
@@ -600,6 +704,7 @@ fn main() -> std::process::ExitCode {
             review: memory_check::Check::new(),
             capture: capture::Capture::new(dir),
             bridge: bridge::Bridge::start(hwnd),
+            state: "",
             events: 0,
             ticks: 0,
             paused: false,
@@ -637,6 +742,7 @@ fn main() -> std::process::ExitCode {
             }
         }
         app.policy.restore();
+        app.suggest.save();
         app.sessions.finish(app.policy.changes);
         app.record_day(false, health::Memory::read());
         KillTimer(hwnd, 1);

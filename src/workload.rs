@@ -1,50 +1,37 @@
-//! Only configured game paths can activate automatic Gaming.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Profile {
-    #[default]
-    Work,
-    Focus,
-    Gaming,
-}
-impl Profile {
-    pub fn select(image: &str, mode: &str, game: bool) -> Self {
-        match mode {
-            "Work" => Self::Work,
-            "Gaming" => Self::Gaming,
-            _ if game => Self::Gaming,
-            "Auto"
-                if matches!(
-                    category(image, false),
-                    "Development" | "Build tools" | "Creative" | "Virtualization"
-                ) =>
-            {
-                Self::Focus
-            }
-            _ => Self::Work,
-        }
+//! App categories come from exact executable names, games from evidence about their path.
+use crate::brain::Front;
+
+/// What the focused app means to Auto under the selected mode.
+pub fn front(image: &str, mode: &str, game: bool) -> Front {
+    if mode == "Gaming" || game && mode != "Work" {
+        return Front::Game;
     }
-    pub fn cpu(self) -> u8 {
-        match self {
-            Self::Work => 90,
-            Self::Focus => 85,
-            Self::Gaming => 80,
-        }
+    match category(image, false) {
+        "Development" => Front::Development,
+        "Build tools" => Front::Build,
+        "Creative" => Front::Creative,
+        "Virtualization" => Front::Vm,
+        "Browser" => Front::Browser,
+        "Terminal" => Front::Terminal,
+        "No focus" => Front::None,
+        _ => Front::Other,
     }
 }
 #[test]
-fn automatic_and_manual_rules() {
-    for image in ["Code.exe", "Blender.exe", "rustc.exe", "emulator.exe"] {
-        assert_eq!(Profile::select(image, "Auto", false), Profile::Focus);
-        assert_eq!(Profile::select(image, "Work", false), Profile::Work);
-        assert_eq!(Profile::select(image, "Auto", true), Profile::Gaming);
+fn modes_override_what_is_in_front() {
+    for (image, mode, game, want) in [
+        ("Code.exe", "Auto", false, Front::Development),
+        ("Blender.exe", "Auto", false, Front::Creative),
+        ("rustc.exe", "Auto", false, Front::Build),
+        ("emulator.exe", "Auto", false, Front::Vm),
+        ("foo.exe", "Auto", true, Front::Game),
+        ("foo.exe", "Work", true, Front::Other),
+        ("foo.exe", "Games only", true, Front::Game),
+        ("chrome.exe", "Gaming", false, Front::Game),
+        ("", "Auto", false, Front::None),
+    ] {
+        assert_eq!(front(image, mode, game), want, "{image} {mode}");
     }
-    assert_eq!(Profile::select("chrome.exe", "Auto", false), Profile::Work);
-    assert_eq!(
-        Profile::select("code.exe", "Games only", false),
-        Profile::Work
-    );
-    assert_eq!(Profile::select("foo.exe", "Work", true), Profile::Work);
-    assert_eq!(Profile::select("foo.exe", "Gaming", false), Profile::Gaming);
 }
 pub fn category(image: &str, game: bool) -> &'static str {
     if game {

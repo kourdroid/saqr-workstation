@@ -56,12 +56,8 @@ fn latency(row: &[&str]) -> Option<f64> {
 #[derive(Default)]
 struct Overlap {
     slow: usize,
-    paired: usize,
-    ram: usize,
     low: usize,
-    disk: usize,
     wait: usize,
-    paging: usize,
     pages: usize,
 }
 impl Overlap {
@@ -71,45 +67,35 @@ impl Overlap {
         }
         self.slow += 1;
         let Some(row) = near else { return };
-        self.paired += 1;
         if let Some(v) = number(row, 7) {
-            self.ram += 1;
             self.low += usize::from(v < 5120.)
         }
         if let Some(v) = latency(row) {
-            self.disk += 1;
             self.wait += usize::from(v >= 20.)
         }
         if let Some(v) = number(row, 15) {
-            self.paging += 1;
             self.pages += usize::from(v > 0.)
         }
     }
     fn describe(&self) -> String {
         if self.slow == 0 {
-            return "No recorded frame exceeded 50 ms.".into();
+            return "No stutters".into();
         }
-        if self.paired == 0 {
-            return "Frames exceeded 50 ms, but I had no nearby readings in focus.".into();
-        }
-        let mut info = vec![format!(
-            "{} ten-second windows had a frame over 50 ms. I matched {} to system readings.",
-            self.slow, self.paired
-        )];
-        for (n, total, label) in [
-            (self.low, self.ram, "under 5 GiB available"),
-            (self.pages, self.paging, "memory pages read"),
-            (
-                self.wait,
-                self.disk,
-                "disk reads or writes averaging 20 ms or more",
-            ),
+        let mut info = format!(
+            "{} rough {}",
+            self.slow,
+            if self.slow == 1 { "moment" } else { "moments" }
+        );
+        for (n, label) in [
+            (self.low, "with low memory"),
+            (self.pages, "while reading memory from disk"),
+            (self.wait, "with a slow disk"),
         ] {
-            if total > 0 {
-                info.push(format!("{n}/{total} with {label}"))
+            if n > 0 {
+                info.push_str(&format!(", {n} {label}"))
             }
         }
-        info.join("  •  ")
+        info
     }
 }
 fn closest<'a>(samples: &'a [(u64, Vec<&'a str>)], at: u64) -> Option<&'a [&'a str]> {
@@ -195,17 +181,7 @@ fn unmatched_samples_do_not_imply_no_pressure() {
     summary.observe(50., None);
     summary.observe(51., None);
     summary.observe(99., Some(&["", "", "true", "", "", "", "", "2000"]));
-    assert_eq!(
-        (
-            summary.slow,
-            summary.paired,
-            summary.ram,
-            summary.low,
-            summary.disk
-        ),
-        (2, 1, 1, 1, 0)
-    );
-    assert!(!summary.describe().contains("disk reads"));
+    assert_eq!(summary.describe(), "2 rough moments, 1 with low memory");
 }
 #[test]
 fn no_cross_focus_or_stale_context() {
@@ -238,9 +214,9 @@ fn aligns_the_worst_interval_to_the_nearest_sample() {
             && s.contains("CPU 97%")
             && s.contains("0.78 GiB")
             && s.contains("800 pages")
-            && s.contains("1/1 with disk reads")
-            && s.contains("1/1 with under 5 GiB")
-            && s.contains("1/1 with memory pages")
+            && s.contains("1 rough moment, 1 with low memory")
+            && s.contains("1 while reading memory from disk")
+            && s.contains("1 with a slow disk")
     );
     for name in ["sensors.csv", "windows.csv", "moments.csv"] {
         fs::remove_file(dir.join(name)).unwrap();

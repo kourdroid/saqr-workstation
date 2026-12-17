@@ -270,7 +270,6 @@ fn append(path: &Path, row: &str) -> io::Result<()> {
 pub struct Sessions {
     path: PathBuf,
     current: Option<(Instant, Stats)>,
-    last: String,
     pub latest: Option<(u64, Recap)>,
     pub failed: bool,
 }
@@ -281,7 +280,6 @@ impl Sessions {
             failed: false,
             path: dir.join("saqr-sessions.csv"),
             current: None,
-            last: "No completed focus interval".into(),
         }
     }
     pub fn sample(
@@ -323,21 +321,11 @@ impl Sessions {
             .unwrap_or_default()
             .as_secs();
         self.latest = Some((end, recap));
-        self.last = format!(
-            "Last game {}s | {}s managing background work",
-            recap.seconds, recap.managed
-        );
         self.failed = append(
             &self.path,
             &format!("{},{}", s.row(elapsed.as_millis(), end), recap.encode()),
         )
         .is_err();
-        if self.failed {
-            self.last.push_str(" | save failed");
-        }
-    }
-    pub fn label(&self) -> String {
-        self.last.clone()
     }
 }
 #[cfg(test)]

@@ -77,8 +77,7 @@ impl Check {
                     self.last_trim = Some(now);
                     policy.trim(&item)
                 }
-                _ => "I skipped the trim because the check expired or changed. Run a fresh check."
-                    .into(),
+                _ => "Nothing freed. Run a new check first.".into(),
             };
             self.event = Some(note.clone());
             self.outcome = Some(note);
@@ -148,13 +147,13 @@ impl Check {
                     self.task = Some((now, task));
                     self.event = Some(
                         if manual {
-                            "You started a 30-second memory check."
+                            "Checking memory"
                         } else if urgent {
-                            "Memory dropped close to the limit. I started another check early."
+                            "Memory almost full, checking"
                         } else if forecast {
-                            "Memory use rose quickly. I started checking which apps grew."
+                            "Memory rising fast, checking"
                         } else {
-                            "Memory stayed tight for 15 seconds. I started a 30-second check."
+                            "Memory low, checking"
                         }
                         .into(),
                     );
@@ -169,7 +168,7 @@ impl Check {
         }
     }
     fn failed(&mut self, end: u64) {
-        let message = "I couldn’t finish the memory check. Keep the laptop awake and try again.";
+        let message = "Check interrupted. Try again.";
         self.latest = format!("V\t{end}\t\t{message}\n");
         self.event = Some(message.into());
     }
@@ -179,10 +178,9 @@ impl Check {
         }
         if let Some((_, item)) = &self.offer {
             status.push_str(&format!(
-                "L\t{}\t{} (PID {})\t{}\n",
+                "L\t{}\t{}\t{}\n",
                 token(item),
-                review::display(&item.name),
-                item.pid,
+                saqr::text::app(&item.name),
                 item.bytes >> 20
             ));
         }

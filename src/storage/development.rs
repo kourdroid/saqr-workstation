@@ -11,9 +11,9 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 const CATEGORIES: [&str; 6] = [
-    "C: Temporary builds",
+    "C: Builds",
     "C: Dependencies",
-    "C: Python builds and environments",
+    "C: Python",
     "D: npm tools",
     "D: npm downloads",
     "D: SAQR debug builds",
@@ -332,9 +332,9 @@ impl<'a> Audit<'a> {
     }
     fn report(&self) -> String {
         let mut s = if self.partial {
-            "Partial review. Only measured folders are shown. Totals may be low."
+            "Partial result"
         } else {
-            "Selected folders on C: and D:"
+            "Complete"
         }
         .to_string();
         for (i, label) in CATEGORIES.iter().enumerate() {

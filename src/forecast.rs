@@ -38,14 +38,10 @@ impl Forecast {
             commit = commit.min(b.commit_mib.saturating_sub(a.commit_mib) as f64 / dt);
         }
         if free >= 25.6 && m.available_mib as f64 - 5120. <= 60. * free {
-            self.risk = Some(
-                "Available RAM is falling fast. At this pace you could have less than 5 GiB free within a minute.",
-            );
+            self.risk = Some("Under 5 GB free in about a minute");
         } else if commit >= 25.6 && m.limit_mib as f64 * 0.85 - m.commit_mib as f64 <= 60. * commit
         {
-            self.risk = Some(
-                "Apps are requesting memory quickly. At this pace they could reach 85% of the Windows limit within a minute.",
-            );
+            self.risk = Some("Windows memory limit close in about a minute");
         }
     }
 }
@@ -91,7 +87,7 @@ mod tests {
                 }),
             );
         }
-        assert!(f.risk.unwrap().contains("85%"));
+        assert!(f.risk.unwrap().contains("Windows memory limit"));
         f.observe(t, None);
         assert!(f.risk.is_none());
     }

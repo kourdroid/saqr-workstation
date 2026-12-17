@@ -56,9 +56,6 @@ pub fn text(t: impl Into<SharedString>, n: f32, c: u32) -> Div {
 pub fn title(t: impl Into<SharedString>) -> Div {
     text(t, 16., INK).font_weight(FontWeight::SEMIBOLD)
 }
-pub fn label(t: impl Into<SharedString>) -> Div {
-    text(t, 11., SUB).font_weight(FontWeight::SEMIBOLD)
-}
 pub fn dot(color: u32) -> Div {
     div().size(px(7.)).rounded_full().bg(rgb(color)).flex_none()
 }
@@ -69,16 +66,31 @@ pub fn pair(a: impl Into<SharedString>, b: impl Into<SharedString>) -> Div {
         .child(text(a, 13., DIM))
         .child(text(b, 13., INK).font_weight(FontWeight::MEDIUM))
 }
-pub fn pct(x: Option<f32>) -> String {
-    x.map_or("N/A".into(), |x| format!("{x:.1}%"))
+/// Results first: a big value over a short label.
+pub fn stats(items: impl IntoIterator<Item = (&'static str, String)>) -> Div {
+    let mut d = row().items_start().gap(px(16.));
+    for (name, value) in items {
+        d = d.child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(text(value, 22., INK).font_weight(FontWeight::SEMIBOLD))
+                .child(text(name, 13., DIM)),
+        );
+    }
+    d
 }
-pub fn gib(x: Option<u64>) -> String {
-    x.map_or("N/A".into(), |x| format!("{:.1} GiB", x as f64 / 1024.))
+pub fn pct(x: Option<f32>) -> String {
+    x.map_or("N/A".into(), |x| format!("{x:.0}%"))
+}
+pub fn mem(mib: Option<u64>) -> String {
+    mib.map_or("N/A".into(), |n| saqr::text::size(n << 20))
 }
 pub fn elapsed(t: u64) -> String {
     match t {
         0..60 => format!("{t}s"),
-        60..3600 => format!("{}m {}s", t / 60, t % 60),
+        60..3600 => format!("{}m", t / 60),
         _ => format!("{}h {:02}m", t / 3600, t % 3600 / 60),
     }
 }
@@ -262,7 +274,7 @@ pub fn chart(
         .child(
             row()
                 .justify_between()
-                .child(title(if ram { "Memory use" } else { "Processor use" }))
+                .child(title(if ram { "Memory" } else { "CPU" }))
                 .child(tabs),
         )
         .child(
@@ -274,9 +286,9 @@ pub fn chart(
                 )
                 .child(text(
                     match target {
-                        Some((age, _)) => format!("{age:.0}s ago   /   Peak {}", pct(peak)),
-                        None if pointer.is_some() => "Live   /   No sample here".into(),
-                        None => format!("Peak {}   /   90 seconds", pct(peak)),
+                        Some((age, _)) => format!("{age:.0}s ago"),
+                        None if pointer.is_some() => "No reading".into(),
+                        None => format!("Peak {}", pct(peak)),
                     },
                     12.,
                     DIM,
