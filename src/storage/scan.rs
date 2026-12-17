@@ -6,6 +6,7 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
+    path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::SystemTime,
 };
@@ -128,6 +129,8 @@ struct Walk<'a> {
     until: Instant,
     now: SystemTime,
     clear: bool,
+    incomplete: bool,
+    halted: bool,
 }
 impl Walk<'_> {
     fn visit(&mut self, i: usize, root: &Path, dir: &Path, depth: u8) {
@@ -135,7 +138,7 @@ impl Walk<'_> {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) => {
-                self.result.partial = true;
+                self.incomplete = true;
                 return;
             }
         };
@@ -144,8 +147,8 @@ impl Walk<'_> {
                 || self.stop.load(Ordering::Acquire)
                 || Instant::now() >= self.until
             {
-                self.result.partial = true;
-                self.remaining = 0;
+                self.incomplete = true;
+                self.halted = true;
                 return;
             }
             self.remaining -= 1;
@@ -153,11 +156,11 @@ impl Walk<'_> {
                 std::thread::sleep(Duration::from_millis(2));
             }
             let Ok(e) = item else {
-                self.result.partial = true;
+                self.incomplete = true;
                 continue;
             };
             let Ok(m) = e.metadata() else {
-                self.result.partial = true;
+                self.incomplete = true;
                 continue;
             };
             if m.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0 {
@@ -165,9 +168,12 @@ impl Walk<'_> {
             }
             if m.is_dir() {
                 if depth > 0 {
-                    self.visit(i, root, &e.path(), depth - 1)
+                    self.visit(i, root, &e.path(), depth - 1);
+                    if self.halted {
+                        return;
+                    }
                 } else {
-                    self.result.partial = true
+                    self.incomplete = true
                 }
                 continue;
             }
@@ -182,6 +188,7 @@ impl Walk<'_> {
                         if remove(&path, &m, self.now, self.stop) {
                             self.result.removed += 1;
                             self.result.bytes += bytes;
+                            self.result.removed_by[i] += bytes;
                             continue;
                         }
                         self.result.skipped += 1;
@@ -202,56 +209,145 @@ impl Walk<'_> {
                             == 0 => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
                 _ => {
-                    self.result.partial = true;
+                    self.incomplete = true;
                     return;
                 }
             }
         }
         self.visit(i, root, root, depth)
     }
+    fn file(&mut self, i: usize, path: &Path) {
+        match path.canonicalize() {
+            Ok(path) => {
+                let Some(s) = path.to_str() else {
+                    self.incomplete = true;
+                    return;
+                };
+                let drive = if s.starts_with(r"\\?\D:\") {
+                    1
+                } else if s.starts_with(r"\\?\C:\") {
+                    0
+                } else {
+                    self.incomplete = true;
+                    return;
+                };
+                match path.metadata() {
+                    Ok(meta) => {
+                        self.result.sizes[i] = meta.len();
+                        self.result.drives[i] = drive;
+                    }
+                    Err(_) => self.incomplete = true,
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => self.incomplete = true,
+        }
+    }
 }
-pub(super) fn run(home: &Path, dir: &Path, clear: bool, stop: &AtomicBool) -> Inventory {
+#[derive(Clone)]
+struct Target {
+    path: PathBuf,
+    depth: u8,
+    file: bool,
+}
+impl Target {
+    fn dir(path: PathBuf, depth: u8) -> Self {
+        Self {
+            path,
+            depth,
+            file: false,
+        }
+    }
+    fn file(path: PathBuf) -> Self {
+        Self {
+            path,
+            depth: 0,
+            file: true,
+        }
+    }
+}
+fn targets(home: &Path, dir: &Path) -> [Target; COUNT] {
+    [
+        Target::dir(home.join(CACHES[0]), 2),
+        Target::dir(home.join(CACHES[1]), 2),
+        Target::dir(home.join(CACHES[2]), 2),
+        Target::dir(home.join(CACHES[3]), 2),
+        // The entries below can only report sizes. Never clean these locations.
+        Target::dir(home.join(".cache/codebase-memory-mcp"), 0),
+        Target::dir(
+            PathBuf::from(
+                r"C:\ProgramData\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts",
+            ),
+            9,
+        ),
+        Target::dir(dir.join("captures"), 2),
+        Target::file(home.join(".codex/thread_history_1.sqlite")),
+        Target::file(home.join(".local/share/opencode/opencode.db")),
+        Target::file(home.join("AppData/Local/Docker/wsl/disk/docker_data.vhdx")),
+    ]
+}
+// Least recently tried first. A location too large to finish moves to the back instead of
+// taking every later run. A cleanup starts with the locations it may clean.
+pub(super) fn order(tried: &[u64; COUNT], clear: bool) -> [usize; COUNT] {
+    let mut order = std::array::from_fn(|i| i);
+    order.sort_by_key(|&i| (clear && i >= CACHES.len(), tried[i], i));
+    order
+}
+pub(super) fn run(
+    home: &Path,
+    dir: &Path,
+    clear: bool,
+    stop: &AtomicBool,
+    order: [usize; COUNT],
+) -> Inventory {
+    let targets = targets(home, dir);
+    run_targets(
+        &targets,
+        dir,
+        clear,
+        stop,
+        order,
+        400_000,
+        Duration::from_secs(60),
+    )
+}
+fn run_targets(
+    targets: &[Target; COUNT],
+    dir: &Path,
+    clear: bool,
+    stop: &AtomicBool,
+    order: [usize; COUNT],
+    remaining: usize,
+    limit: Duration,
+) -> Inventory {
     let mut w = Walk {
         result: Inventory::default(),
         stop,
-        remaining: 400_000,
-        until: Instant::now() + Duration::from_secs(20),
+        remaining,
+        until: Instant::now() + limit,
         now: SystemTime::now(),
         clear,
+        incomplete: false,
+        halted: false,
     };
-    for (i, s) in CACHES.iter().enumerate() {
-        w.tree(i, &home.join(s), 2)
-    }
-    // The entries below can only report sizes. Never clean these locations.
-    w.tree(4, &home.join(".cache/codebase-memory-mcp"), 0);
-    w.tree(
-        5,
-        Path::new(r"C:\ProgramData\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts"),
-        9,
-    );
-    w.tree(6, &dir.join("captures"), 2);
-    for (i, p) in [
-        (7, home.join(".codex/thread_history_1.sqlite")),
-        (8, home.join(".local/share/opencode/opencode.db")),
-        (
-            9,
-            home.join("AppData/Local/Docker/wsl/disk/docker_data.vhdx"),
-        ),
-    ] {
-        if let Ok(path) = p.canonicalize()
-            && let Some(s) = path.to_str()
-        {
-            let drive = if s.starts_with(r"\\?\D:\") {
-                1
-            } else if s.starts_with(r"\\?\C:\") {
-                0
-            } else {
-                continue;
-            };
-            if let Ok(meta) = path.metadata() {
-                w.result.sizes[i] = meta.len();
-                w.result.drives[i] = drive;
-            }
+    for i in order {
+        if w.stop.load(Ordering::Acquire) || w.remaining == 0 || Instant::now() >= w.until {
+            w.result.interrupted = true;
+            break;
+        }
+        w.result.attempted[i] = true;
+        w.incomplete = false;
+        if targets[i].file {
+            w.file(i, &targets[i].path);
+        } else {
+            w.tree(i, &targets[i].path, targets[i].depth);
+        }
+        if !w.incomplete {
+            w.result.complete[i] = true;
+        }
+        if w.halted {
+            w.result.interrupted = true;
+            break;
         }
     }
     w.result.drives[6] = u8::from(dir.starts_with(r"D:\"));
@@ -299,6 +395,8 @@ mod tests {
                 until: Instant::now() + Duration::from_secs(3),
                 now,
                 clear,
+                incomplete: false,
+                halted: false,
             };
             walk.tree(3, &p, 0);
             walk.result
@@ -343,9 +441,11 @@ mod tests {
             until: Instant::now() + Duration::from_secs(3),
             now: future,
             clear: true,
+            incomplete: false,
+            halted: false,
         };
         walk.tree(3, &link, 0);
-        assert!(walk.result.partial);
+        assert!(walk.incomplete);
         let path = link.join("Expo-Go-56.0.1.apk");
         assert!(!remove(&path, &path.metadata().unwrap(), future, &token));
         assert!(real.join("Expo-Go-56.0.1.apk").exists());
@@ -353,5 +453,72 @@ mod tests {
         fs::remove_file(real.join("Expo-Go-56.0.1.apk")).unwrap();
         fs::remove_dir(real).unwrap();
         fs::remove_dir(p).unwrap();
+    }
+    #[test]
+    fn budgeted_runs_converge_to_complete_measurements() {
+        let base = std::env::temp_dir().join(format!("saqr-scan-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir(&base).unwrap();
+        let mut targets = std::array::from_fn(|i| {
+            let path = base.join(format!("t{i}"));
+            if i < 7 {
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("one"), b"x").unwrap();
+                Target::dir(path, 0)
+            } else {
+                fs::write(&path, b"xyz").unwrap();
+                Target::file(path)
+            }
+        });
+        // Keep location 6 inside the temp tree instead of a captures subfolder.
+        targets[6] = Target::dir(base.join("t6"), 0);
+        let token = AtomicBool::new(false);
+        // Six entries never fit in a budget of three.
+        for n in 0..5 {
+            fs::write(base.join(format!("t1/extra{n}")), b"x").unwrap();
+        }
+        let mut view = View::default();
+        let mut tried = [0; COUNT];
+        for at in 100..120 {
+            let inv = run_targets(
+                &targets,
+                &base,
+                false,
+                &token,
+                order(&tried, false),
+                3,
+                Duration::from_secs(5),
+            );
+            view.finish(&inv, at, 0);
+            for i in (0..COUNT).filter(|&i| inv.attempted[i]) {
+                tried[i] = at;
+            }
+        }
+        for (i, &t) in view.measured.iter().enumerate() {
+            assert_eq!(t > 0, i != 1, "location {i}");
+        }
+        assert!(view.partial);
+        assert_eq!(order(&tried, true)[..4].iter().sum::<usize>(), 6);
+        fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn stop_before_start_leaves_every_location_incomplete() {
+        let base = std::env::temp_dir().join(format!("saqr-scan-stop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir(&base).unwrap();
+        let targets = std::array::from_fn(|i| Target::dir(base.join(format!("t{i}")), 0));
+        let token = AtomicBool::new(true);
+        let inv = run_targets(
+            &targets,
+            &base,
+            false,
+            &token,
+            order(&[0; COUNT], false),
+            100,
+            Duration::from_secs(5),
+        );
+        assert!(inv.interrupted);
+        assert!(inv.complete.iter().all(|c| !c));
+        fs::remove_dir_all(base).unwrap();
     }
 }

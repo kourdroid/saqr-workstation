@@ -1,6 +1,6 @@
 //! Bounded local aggregates. No file names, process names, command lines or PIDs.
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -68,7 +68,7 @@ impl Day {
         }
         v.next().is_none().then_some(day)
     }
-    fn write(&self, file: &mut File) -> io::Result<()> {
+    fn write(&self, file: &mut Vec<u8>) -> io::Result<()> {
         writeln!(
             file,
             "{},{},{},{},{},{},{},{},{},{}",
@@ -216,24 +216,11 @@ impl Journal {
         }
     }
     fn save(&self) -> io::Result<()> {
-        let path = self.dir.join("saqr-daily.csv");
-        let tmp = self
-            .dir
-            .join(format!("saqr-daily.{}.tmp", std::process::id()));
-        let mut out = File::create_new(&tmp)?;
-        let result = (|| {
-            writeln!(out, "{HEADER}")?;
-            for d in &self.days {
-                d.write(&mut out)?
-            }
-            out.flush()?;
-            drop(out);
-            fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
+        let mut out = format!("{HEADER}\n").into_bytes();
+        for d in &self.days {
+            d.write(&mut out)?
         }
-        result
+        crate::files::replace(&self.dir.join("saqr-daily.csv"), &out, false)
     }
     pub fn flush(&mut self) {
         if self.dirty && !self.unreadable {
@@ -250,6 +237,7 @@ impl Drop for Journal {
 }
 #[test]
 fn restart_rollover_sleep_and_external_files() {
+    use std::fs;
     let dir = std::env::temp_dir().join(format!("saqr-daily-test-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let mut log = Journal::new(&dir);

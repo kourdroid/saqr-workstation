@@ -1,9 +1,10 @@
+use crate::recovery::{self, Entry};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -168,6 +169,41 @@ fn recent_ancestors_expire_and_disappear() {
     assert!(!r.protects(&tree, 3));
 }
 pub use saqr::session::Changes;
+struct Lowered {
+    pid: u32,
+    entry: Entry,
+    handle: OwnedHandle,
+}
+fn apply_lowered(
+    dir: Option<&Path>,
+    ledger: &[Entry],
+    batch: Vec<Lowered>,
+) -> Option<Vec<Lowered>> {
+    if let Some(dir) = dir
+        && !recovery::write_ledger(dir, ledger)
+    {
+        return None;
+    }
+    let mut applied = Vec::new();
+    for item in batch {
+        let handle = &item.handle;
+        unsafe {
+            if WaitForSingleObject(handle.as_raw_handle(), 0) != WAIT_TIMEOUT {
+                continue;
+            }
+            if GetProcessIdOfThread(handle.as_raw_handle()) != item.pid {
+                continue;
+            }
+            if priority(handle) != THREAD_PRIORITY_NORMAL {
+                continue;
+            }
+            if set(handle, THREAD_PRIORITY_BELOW_NORMAL) {
+                applied.push(item);
+            }
+        }
+    }
+    Some(applied)
+}
 pub struct Policy {
     pub changes: Changes,
     pub retry: Option<(u32, u32)>,
@@ -179,7 +215,10 @@ pub struct Policy {
     candidates: HashMap<u32, Worker>,
     discovery: Option<Instant>,
     thread_refresh: Option<Instant>,
-    changed: HashMap<u32, (u32, OwnedHandle)>,
+    changed: HashMap<u32, Lowered>,
+    carried: HashMap<(u32, u32), Entry>,
+    ledger_dir: Option<PathBuf>,
+    pub ledger_failed: bool,
     overrides: HashMap<u32, OwnedHandle>,
     pub discoveries: u64,
     pub scans: u64,
@@ -203,18 +242,31 @@ impl Policy {
             discovery: None,
             thread_refresh: None,
             changed: HashMap::new(),
+            carried: HashMap::new(),
+            ledger_dir: None,
+            ledger_failed: false,
             overrides: HashMap::new(),
             discoveries: 0,
             scans: 0,
         }
+    }
+    pub fn with_ledger(mut self, dir: &Path) -> Self {
+        self.ledger_dir = Some(dir.to_path_buf());
+        self
+    }
+    pub fn carry_denied(mut self, entries: &[Entry]) -> Self {
+        for &entry in entries {
+            self.carried.insert((entry.pid, entry.tid), entry);
+        }
+        self
     }
     pub fn count(&self) -> usize {
         self.changed.len()
     }
     pub fn adjusted(&self) -> std::collections::BTreeMap<u32, usize> {
         let mut groups = std::collections::BTreeMap::new();
-        for (pid, _) in self.changed.values() {
-            *groups.entry(*pid).or_default() += 1;
+        for lowered in self.changed.values() {
+            *groups.entry(lowered.pid).or_default() += 1;
         }
         groups
     }
@@ -251,14 +303,17 @@ impl Policy {
         self.overrides.retain(|_, t| alive(t));
         let mut external = Vec::new();
         self.retry = None;
-        self.changed.retain(|&id, (pid, t)| {
+        let before = (self.changed.len(), self.carried.len());
+        self.changed.retain(|&id, lowered| {
+            let pid = lowered.pid;
+            let t = &lowered.handle;
             let wait = unsafe { WaitForSingleObject(t.as_raw_handle(), 0) };
             if wait == WAIT_FAILED {
-                self.retry = Some((*pid, unsafe { GetLastError() }));
+                self.retry = Some((pid, unsafe { GetLastError() }));
                 return true;
             }
             if wait == WAIT_OBJECT_0 {
-                self.released.entry(*pid).or_default().ended += 1;
+                self.released.entry(pid).or_default().ended += 1;
                 self.changes.ended += 1;
                 return false;
             }
@@ -266,22 +321,22 @@ impl Policy {
                 THREAD_PRIORITY_BELOW_NORMAL => {
                     let keep = self
                         .candidates
-                        .get(pid)
+                        .get(&pid)
                         .is_some_and(|p| p.demand.restrained);
                     if keep {
                         return true;
                     }
                     if set(t, THREAD_PRIORITY_NORMAL) {
-                        self.released.entry(*pid).or_default().restored += 1;
+                        self.released.entry(pid).or_default().restored += 1;
                         self.changes.restored += 1;
                         false
                     } else {
-                        self.retry = Some((*pid, unsafe { GetLastError() }));
+                        self.retry = Some((pid, unsafe { GetLastError() }));
                         true
                     }
                 }
                 i32::MAX => {
-                    self.retry = Some((*pid, unsafe { GetLastError() }));
+                    self.retry = Some((pid, unsafe { GetLastError() }));
                     true
                 }
                 _ => {
@@ -292,11 +347,59 @@ impl Policy {
         });
         // Remember outside changes for the entire game session, including relief periods.
         for id in external {
-            if let Some((pid, t)) = self.changed.remove(&id) {
+            if let Some(lowered) = self.changed.remove(&id) {
+                let pid = lowered.pid;
                 self.released.entry(pid).or_default().external += 1;
                 self.changes.external += 1;
-                self.overrides.insert(id, t);
+                self.overrides.insert(id, lowered.handle);
             }
+        }
+        self.carried
+            .retain(|_, entry| !recovery::process_ended(entry));
+        if (self.changed.len(), self.carried.len()) != before {
+            self.sync_ledger();
+        }
+    }
+    // One line per live thread ID. A carried entry whose ID was reused gives way to the
+    // thread that owns it now, otherwise the ledger would contradict itself.
+    fn ledger_entries(&self, batch: &[Lowered]) -> Vec<Entry> {
+        let mut lines: BTreeMap<_, _> = self.carried.iter().map(|(&id, &e)| (id, e)).collect();
+        for item in self.changed.values().chain(batch) {
+            lines.insert((item.pid, item.entry.tid), item.entry);
+        }
+        lines.into_values().collect()
+    }
+    fn sync_ledger(&mut self) {
+        let Some(dir) = self.ledger_dir.clone() else {
+            return;
+        };
+        let entries = self.ledger_entries(&[]);
+        if entries.is_empty() {
+            let _ = recovery::remove_ledger(&dir);
+        } else {
+            self.ledger_failed = !recovery::write_ledger(&dir, &entries);
+        }
+    }
+    fn lower_batch(&mut self, batch: Vec<Lowered>) {
+        if batch.is_empty() {
+            return;
+        }
+        let expected = batch.len();
+        let ledger = self.ledger_entries(&batch);
+        let Some(applied) = apply_lowered(self.ledger_dir.as_deref(), &ledger, batch) else {
+            self.ledger_failed = true;
+            return;
+        };
+        self.ledger_failed = false;
+        let applied_count = applied.len();
+        for lowered in applied {
+            self.carried.remove(&(lowered.pid, lowered.entry.tid));
+            self.changed.insert(lowered.entry.tid, lowered);
+            self.changes.lowered += 1;
+        }
+        // A handle that changed between ledger write and lowering leaves a stale ledger line.
+        if applied_count != expected {
+            self.sync_ledger();
         }
     }
     pub fn desktop_enabled(&self) -> bool {
@@ -440,6 +543,7 @@ impl Policy {
         self.scans += 1;
         // Enumerate only under sustained pressure. Validate thread ownership against
         // the original live process handle before changing any priority.
+        let mut batch = Vec::new();
         unsafe {
             let Some(snapshot) = owned(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) else {
                 return;
@@ -465,14 +569,24 @@ impl Policy {
                     && GetProcessIdOfThread(t.as_raw_handle()) == pid
                     && alive(&p.handle)
                     && priority(&t) == THREAD_PRIORITY_NORMAL
-                    && set(&t, THREAD_PRIORITY_BELOW_NORMAL)
+                    && let Some(pid_born) = recovery::process_creation(&p.handle)
+                    && let Some(tid_born) = recovery::thread_creation(&t)
                 {
-                    self.changed.insert(tid, (pid, t));
-                    self.changes.lowered += 1;
+                    batch.push(Lowered {
+                        pid,
+                        entry: Entry {
+                            pid,
+                            pid_born,
+                            tid,
+                            tid_born,
+                        },
+                        handle: t,
+                    });
                 }
                 more = Thread32Next(snap, &mut te);
             }
         }
+        self.lower_batch(batch);
     }
 }
 impl Drop for Policy {
@@ -664,5 +778,285 @@ mod tests {
             reload.elapsed()
         );
         assert!(!policy.accepts_idle(&candidate));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "saqr-policy-{}-{}-{}",
+            std::process::id(),
+            tag,
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn own_process_born() -> u64 {
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, std::process::id()) };
+        assert!(!raw.is_null());
+        let p = unsafe { OwnedHandle::from_raw_handle(raw) };
+        recovery::process_creation(&p).unwrap()
+    }
+
+    fn open_thread(tid: u32) -> OwnedHandle {
+        let raw = unsafe {
+            OpenThread(
+                THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
+                0,
+                tid,
+            )
+        };
+        assert!(!raw.is_null());
+        unsafe { OwnedHandle::from_raw_handle(raw) }
+    }
+
+    struct ParkedThread {
+        tid: u32,
+        release: Option<std::sync::mpsc::Sender<()>>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ParkedThread {
+        fn new() -> Self {
+            use std::time::Duration;
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let join = std::thread::spawn(move || {
+                let tid = unsafe { GetCurrentThreadId() };
+                let _ = tid_tx.send(tid);
+                let _ = wait.recv();
+            });
+            let tid = tid_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            Self {
+                tid,
+                release: Some(release),
+                join: Some(join),
+            }
+        }
+        fn pending(&self) -> Lowered {
+            let handle = open_thread(self.tid);
+            let pid = std::process::id();
+            Lowered {
+                pid,
+                entry: Entry {
+                    pid,
+                    pid_born: own_process_born(),
+                    tid: self.tid,
+                    tid_born: recovery::thread_creation(&handle).unwrap(),
+                },
+                handle,
+            }
+        }
+    }
+
+    impl Drop for ParkedThread {
+        fn drop(&mut self) {
+            drop(self.release.take());
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    #[test]
+    fn ledger_failure_blocks_lowering_and_next_success_clears() {
+        let root = temp_dir("failure");
+        let missing = root.join("missing");
+        let parked = ParkedThread::new();
+        let mut policy = Policy::new(vec![], vec![]).with_ledger(&missing);
+        policy.lower_batch(vec![parked.pending()]);
+        assert!(policy.ledger_failed);
+        assert_eq!(policy.count(), 0);
+        assert_eq!(policy.changes.lowered, 0);
+        assert_eq!(priority(&open_thread(parked.tid)), THREAD_PRIORITY_NORMAL);
+        assert!(!missing.join(recovery::LEDGER_FILE).exists());
+
+        fs::create_dir_all(&missing).unwrap();
+        policy.lower_batch(vec![parked.pending()]);
+        assert!(!policy.ledger_failed);
+        assert_eq!(policy.count(), 1);
+        assert_eq!(policy.changes.lowered, 1);
+        assert_eq!(
+            priority(&open_thread(parked.tid)),
+            THREAD_PRIORITY_BELOW_NORMAL
+        );
+        assert!(missing.join(recovery::LEDGER_FILE).exists());
+
+        policy.restore();
+        assert_eq!(policy.count(), 0);
+        assert_eq!(priority(&open_thread(parked.tid)), THREAD_PRIORITY_NORMAL);
+        assert!(!missing.join(recovery::LEDGER_FILE).exists());
+        drop(policy);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reused_thread_id_replaces_the_carried_line() {
+        let dir = temp_dir("reused");
+        let parked = ParkedThread::new();
+        let live = parked.pending();
+        let stale = Entry {
+            tid_born: 1,
+            ..live.entry
+        };
+        let mut policy = Policy::new(vec![], vec![])
+            .with_ledger(&dir)
+            .carry_denied(&[stale]);
+        policy.lower_batch(vec![live]);
+        std::mem::forget(std::mem::take(&mut policy.changed));
+        assert_eq!(recovery::recover(&dir).restored, 1);
+        assert_eq!(priority(&open_thread(parked.tid)), THREAD_PRIORITY_NORMAL);
+        policy.carried.clear();
+        drop(policy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_managed_leaves_no_ledger_file() {
+        let dir = temp_dir("empty");
+        let mut policy = Policy::new(vec![], vec![]).with_ledger(&dir);
+        policy.restore();
+        assert!(!dir.join(recovery::LEDGER_FILE).exists());
+        drop(policy);
+        assert!(!dir.join(recovery::LEDGER_FILE).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn denied_carried_entries_survive_first_ledger_write() {
+        let dir = temp_dir("carried");
+        let parked = ParkedThread::new();
+        let pid = std::process::id();
+        let mut fake_tid = parked.tid ^ 0x8000_0000;
+        if fake_tid == parked.tid {
+            fake_tid = parked.tid.wrapping_add(1);
+        }
+        let carried = Entry {
+            pid,
+            pid_born: own_process_born(),
+            tid: fake_tid,
+            tid_born: 1,
+        };
+        let mut policy = Policy::new(vec![], vec![])
+            .with_ledger(&dir)
+            .carry_denied(&[carried]);
+        policy.lower_batch(vec![parked.pending()]);
+        assert_eq!(policy.count(), 1);
+        let text = fs::read_to_string(dir.join(recovery::LEDGER_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 3);
+        assert!(text.contains(&format!("{pid} {} {fake_tid} 1\n", carried.pid_born)));
+
+        policy.restore();
+        assert_eq!(policy.count(), 0);
+        let text = fs::read_to_string(dir.join(recovery::LEDGER_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.contains(&format!("{pid} {} {fake_tid} 1\n", carried.pid_born)));
+        drop(policy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn real_crash_recovery_restores_other_process() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Command, Stdio},
+            time::Duration,
+        };
+        if std::env::var_os("SAQR_CRASH_PARK").is_some() {
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let join = std::thread::spawn(move || {
+                let tid = unsafe { GetCurrentThreadId() };
+                let _ = tid_tx.send(tid);
+                let _ = wait.recv();
+            });
+            let tid = tid_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            println!("TID {tid}");
+            std::io::stdout().flush().unwrap();
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            drop(release);
+            let _ = join.join();
+            return;
+        }
+        if std::env::var_os("SAQR_CRASH_LOWER").is_some() {
+            let pid: u32 = std::env::var("SAQR_CRASH_WORKER_PID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let tid: u32 = std::env::var("SAQR_CRASH_WORKER_TID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let dir = PathBuf::from(std::env::var("SAQR_CRASH_DIR").unwrap());
+            let mut policy = Policy::new(vec![], vec![]).with_ledger(&dir);
+            let raw_process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            assert!(!raw_process.is_null());
+            let process = unsafe { OwnedHandle::from_raw_handle(raw_process) };
+            let handle = open_thread(tid);
+            assert_eq!(unsafe { GetProcessIdOfThread(handle.as_raw_handle()) }, pid);
+            assert_eq!(priority(&handle), THREAD_PRIORITY_NORMAL);
+            let entry = Entry {
+                pid,
+                pid_born: recovery::process_creation(&process).unwrap(),
+                tid,
+                tid_born: recovery::thread_creation(&handle).unwrap(),
+            };
+            policy.lower_batch(vec![Lowered { pid, entry, handle }]);
+            assert!(!policy.ledger_failed);
+            assert_eq!(policy.count(), 1);
+            println!("READY");
+            std::io::stdout().flush().unwrap();
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            drop(policy);
+            return;
+        }
+        let dir = temp_dir("crash");
+        let exe = std::env::current_exe().unwrap();
+        let mut worker = Command::new(&exe)
+            .args(["real_crash_recovery_restores_other_process", "--nocapture"])
+            .env("SAQR_CRASH_PARK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut worker_lines = BufReader::new(worker.stdout.take().unwrap()).lines();
+        let tid = loop {
+            let line = worker_lines.next().expect("worker output ended").unwrap();
+            if let Some(rest) = line.strip_prefix("TID ") {
+                break rest.trim().parse::<u32>().unwrap();
+            }
+        };
+        let mut crash = Command::new(&exe)
+            .args(["real_crash_recovery_restores_other_process", "--nocapture"])
+            .env("SAQR_CRASH_LOWER", "1")
+            .env("SAQR_CRASH_WORKER_PID", worker.id().to_string())
+            .env("SAQR_CRASH_WORKER_TID", tid.to_string())
+            .env("SAQR_CRASH_DIR", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut crash_lines = BufReader::new(crash.stdout.take().unwrap()).lines();
+        assert!(crash_lines.by_ref().any(|s| s.unwrap().contains("READY")));
+        let handle = open_thread(tid);
+        assert_eq!(priority(&handle), THREAD_PRIORITY_BELOW_NORMAL);
+        crash.kill().unwrap();
+        crash.wait().unwrap();
+        assert_eq!(priority(&handle), THREAD_PRIORITY_BELOW_NORMAL);
+        assert!(dir.join(recovery::LEDGER_FILE).exists());
+        let r = recovery::recover(&dir);
+        assert_eq!((r.restored, r.gone, r.external, r.denied), (1, 0, 0, 0));
+        assert_eq!(priority(&handle), THREAD_PRIORITY_NORMAL);
+        assert!(!dir.join(recovery::LEDGER_FILE).exists());
+        let _ = worker.kill();
+        let _ = worker.wait();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

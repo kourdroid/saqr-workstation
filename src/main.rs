@@ -6,6 +6,7 @@ mod memory_check;
 use saqr::{health, workload::Profile};
 mod policy;
 mod pressure;
+mod recovery;
 use policy::{Paths, Policy};
 use saqr::session;
 use std::{
@@ -110,6 +111,7 @@ struct App {
     ticks: u64,
     paused: bool,
     closing: bool,
+    recovered: u64,
 }
 impl App {
     fn refresh(&mut self, add: bool, tick: bool) {
@@ -272,7 +274,7 @@ impl App {
         self.policy.released.clear();
         // Read-only diagnostics on the hidden window. No paths, process IDs or logs.
         let caption: Vec<u16> = format!(
-            "SAQR {} | {state} | {} | events={} ticks={} scans={} lookups={} workers={} busy={} lowered={} mode={}",
+            "SAQR {} | {state} | {} | events={} ticks={} scans={} lookups={} workers={} busy={} lowered={} recovered={} mode={}",
             env!("CARGO_PKG_VERSION"),
             if self.watch.live() {
                 "events"
@@ -281,7 +283,7 @@ impl App {
             },
             self.events,
             self.ticks,
-            self.policy.scans,self.policy.discoveries,self.policy.tracked(),self.policy.busy(),self.policy.count(),self.mode.name()
+            self.policy.scans,self.policy.discoveries,self.policy.tracked(),self.policy.busy(),self.policy.count(),self.recovered,self.mode.name()
         )
         .encode_utf16()
         .chain([0])
@@ -540,6 +542,7 @@ fn main() -> std::process::ExitCode {
         if exists {
             return 1.into();
         }
+        let recovered = recovery::recover(dir);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(window),
             hInstance: GetModuleHandleW(null_mut()),
@@ -577,10 +580,13 @@ fn main() -> std::process::ExitCode {
         let games = policy::read(&dir.join("games.txt"));
         let workers = policy::background_only(policy::read(&dir.join("workers.txt")), &games);
         let desktop = policy::background_only(policy::read(&dir.join("desktop.txt")), &games);
+        let policy = Policy::new(workers, desktop)
+            .with_ledger(dir)
+            .carry_denied(&recovered.denied_entries);
         let mut app = App {
             icon,
             games,
-            policy: Policy::new(workers, desktop),
+            policy,
             desktop: None,
             mode: Mode::resume(std::env::args().nth(1).as_deref()),
             profile: Profile::Work,
@@ -598,7 +604,11 @@ fn main() -> std::process::ExitCode {
             ticks: 0,
             paused: false,
             closing: false,
+            recovered: recovered.restored,
         };
+        if let Some(note) = recovered.note() {
+            app.bridge.log("Recovered after a crash", &note);
+        }
         app.refresh(true, true);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

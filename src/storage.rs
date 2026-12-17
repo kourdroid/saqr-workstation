@@ -1,7 +1,9 @@
 //! Two local disks, bounded history and a background cache inventory.
 mod development;
+mod receipts;
 mod scan;
 mod writers;
+pub use receipts::{Receipt, read as receipts};
 use std::{
     collections::VecDeque,
     fmt::Write,
@@ -16,7 +18,14 @@ use std::{
 };
 use windows_sys::Win32::{
     Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW},
-    System::{SystemInformation::GetTickCount, WindowsProgramming::DRIVE_FIXED},
+    System::{
+        SystemInformation::GetTickCount,
+        Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+            THREAD_MODE_BACKGROUND_END,
+        },
+        WindowsProgramming::DRIVE_FIXED,
+    },
     UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
 };
 pub const GIB: u64 = 1 << 30;
@@ -96,10 +105,13 @@ struct Inventory {
     sizes: [u64; COUNT],
     eligible: [u64; 4],
     drives: [u8; COUNT],
-    partial: bool,
+    complete: [bool; COUNT],
+    attempted: [bool; COUNT],
     removed: u64,
+    removed_by: [u64; 4],
     bytes: u64,
     skipped: u64,
+    interrupted: bool,
 }
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct View {
@@ -115,6 +127,7 @@ pub struct View {
     pub sizes: [u64; COUNT],
     pub drives: [u8; COUNT],
     pub growth: [u64; COUNT],
+    pub measured: [u64; COUNT],
     pub eligible: [u64; 4],
     pub cleaned: u64,
     pub removed: u64,
@@ -156,11 +169,12 @@ impl View {
         for i in 0..COUNT {
             let _ = write!(
                 s,
-                " {} {} {} {}",
+                " {} {} {} {} {}",
                 self.sizes[i],
                 self.drives[i],
                 self.growth[i],
-                self.eligible.get(i).unwrap_or(&0)
+                self.eligible.get(i).unwrap_or(&0),
+                self.measured[i]
             );
         }
         s.push('\n');
@@ -211,33 +225,39 @@ impl View {
             if i < 4 {
                 r.eligible[i] = amount;
             }
+            r.measured[i] = v.next()?.parse().ok()?;
         }
         v.next().is_none().then_some(r)
     }
-    fn finish(&mut self, result: Inventory, at: u64) {
-        self.previous = if self.partial || result.partial {
-            0
-        } else {
-            self.checked
-        };
-        self.growth = std::array::from_fn(|i| {
-            if self.previous != 0 && self.drives[i] == result.drives[i] {
-                result.sizes[i].saturating_sub(self.sizes[i])
-            } else {
-                0
+    fn finish(&mut self, result: &Inventory, at: u64, before: u64) {
+        let mut previous = 0;
+        let mut growth = [0; COUNT];
+        for i in 0..COUNT {
+            if !result.complete[i] {
+                continue;
             }
-        });
+            let old = self.measured[i];
+            if old != 0 && self.drives[i] == result.drives[i] {
+                growth[i] = result.sizes[i].saturating_sub(self.sizes[i]);
+                previous = previous.max(old);
+            }
+            self.sizes[i] = result.sizes[i];
+            self.drives[i] = result.drives[i];
+            self.measured[i] = at;
+            if i < 4 {
+                self.eligible[i] = result.eligible[i];
+            }
+        }
+        self.previous = previous;
+        self.growth = growth;
         self.checked = at;
-        self.partial = result.partial;
-        self.drives = result.drives;
-        self.sizes = result.sizes;
-        self.eligible = result.eligible;
+        self.partial = self.measured.contains(&0) || result.complete.iter().any(|c| !c);
         if self.clearing {
             self.cleaned = at;
             self.removed = result.removed;
             self.bytes = result.bytes;
             self.skipped = result.skipped;
-            self.before = self.disks[0].free;
+            self.before = before;
             self.after = disk(b'C').free;
         }
     }
@@ -313,18 +333,58 @@ pub struct Monitor {
     worker: Option<thread::JoinHandle<Inventory>>,
     stop: Arc<AtomicBool>,
     manual: bool,
+    defer_ticks: u8,
+    worker_clear: bool,
+    worker_manual: bool,
+    worker_before: u64,
+    runs: u64,
+    tried: [u64; COUNT],
     levels: [u8; 2],
     last_warning: [u64; 2],
     pub notice: Option<String>,
+    pub receipts_failed: bool,
+}
+impl View {
+    /// Every location the cleaner may touch was read to the end recently.
+    pub fn fresh(&self, at: u64) -> bool {
+        measured_within(self, at, 600)
+    }
+}
+fn measured_within(v: &View, at: u64, age: u64) -> bool {
+    (0..4).all(|i| v.measured[i] > 0 && at.saturating_sub(v.measured[i]) <= age)
 }
 fn allowed(v: &View, at: u64) -> bool {
     v.auto
         && !v.held
-        && !v.partial
+        && measured_within(v, at, 86400)
         && v.disks[0].total > 0
         && v.disks[0].free < CRITICAL
         && v.candidates() >= 64 << 20
         && at.saturating_sub(v.cleaned) >= 86400
+}
+fn pressure_stop(
+    hold: bool,
+    defer: bool,
+    manual: bool,
+    clearing: bool,
+    idle: bool,
+    ticks: u8,
+) -> (bool, u8) {
+    if hold {
+        return (true, 0);
+    }
+    if manual {
+        return (false, 0);
+    }
+    if clearing {
+        return (defer || !idle, 0);
+    }
+    if defer {
+        let next = ticks.saturating_add(1);
+        (next >= 5, next)
+    } else {
+        (false, 0)
+    }
 }
 impl Monitor {
     pub fn new(dir: &Path) -> Self {
@@ -350,9 +410,16 @@ impl Monitor {
             worker: None,
             stop: Default::default(),
             manual: false,
+            defer_ticks: 0,
+            worker_clear: false,
+            worker_manual: false,
+            worker_before: 0,
+            runs: 0,
+            tried: [0; COUNT],
             levels: [0; 2],
             last_warning: [0; 2],
             notice: None,
+            receipts_failed: receipts::read(dir).is_err(),
         }
     }
     pub fn command(&mut self, cmd: u8) {
@@ -360,9 +427,10 @@ impl Monitor {
             b'I' | b'J' if !self.active() && !self.manual => self.request = Some(cmd),
             b'B' | b'D' => {
                 let on = cmd == b'B';
-                self.view.error = fs::write(
-                    self.dir.join("storage-auto.txt"),
-                    if on { "on" } else { "off" },
+                self.view.error = crate::files::replace(
+                    &self.dir.join("storage-auto.txt"),
+                    if on { b"on" } else { b"off" },
+                    true,
                 )
                 .is_err();
                 self.view.auto = on && !self.view.error;
@@ -373,10 +441,8 @@ impl Monitor {
             b'S' | b'H' if !self.active() && self.request.is_none() => {
                 self.manual = true;
                 self.due = Instant::now();
-                self.view.clearing = cmd == b'H'
-                    && !self.view.partial
-                    && self.view.candidates() > 0
-                    && now().saturating_sub(self.view.checked) <= 600;
+                self.view.clearing =
+                    cmd == b'H' && self.view.fresh(now()) && self.view.candidates() > 0;
             }
             _ => (),
         }
@@ -394,8 +460,27 @@ impl Monitor {
         let time = Instant::now();
         let at = now();
         let busy = budget.defer;
-        if hold || (!self.manual && (busy || (self.view.clearing && !idle()))) {
-            self.stop.store(true, Ordering::Release);
+        let active = self.active();
+        let idle_now = if !hold && !self.manual && self.view.clearing {
+            idle()
+        } else {
+            true
+        };
+        let (cancel, ticks) = pressure_stop(
+            hold,
+            busy,
+            self.manual,
+            self.view.clearing,
+            idle_now,
+            self.defer_ticks,
+        );
+        if active {
+            self.defer_ticks = ticks;
+            if cancel {
+                self.stop.store(true, Ordering::Release);
+            }
+        } else {
+            self.defer_ticks = 0;
         }
         if self.inspect.as_ref().is_some_and(|j| j.is_finished()) {
             let result = match self.inspect.take().unwrap().join() {
@@ -417,9 +502,42 @@ impl Monitor {
             let job = self.worker.take().unwrap();
             self.view.busy = false;
             if let Ok(result) = job.join() {
-                let interrupted = self.stop.load(Ordering::Acquire);
-                self.view.finish(result, at);
+                let interrupted = result.interrupted || self.stop.load(Ordering::Acquire);
+                let clear = self.worker_clear;
+                let automatic = !self.worker_manual;
+                let before = self.worker_before;
+                self.view.finish(&result, at, before);
                 self.view.clearing = false;
+                self.worker_clear = false;
+                self.worker_manual = false;
+                self.worker_before = 0;
+                self.runs += 1;
+                for i in (0..COUNT).filter(|&i| result.attempted[i]) {
+                    self.tried[i] = self.runs;
+                }
+                let all = result.complete[..4].iter().all(|&c| c);
+                let sizes_now = std::array::from_fn(|i| result.sizes[i]);
+                if clear {
+                    let receipt = Receipt {
+                        at,
+                        automatic,
+                        complete: all,
+                        files: result.removed,
+                        bytes: result.bytes,
+                        skipped: result.skipped,
+                        removed: result.removed_by,
+                        before: self.view.before,
+                        after: self.view.after,
+                        sizes: std::array::from_fn(|i| self.view.sizes[i]),
+                        refill_at: 0,
+                        refill: 0,
+                    };
+                    if receipts::record(&self.dir, Some(&receipt), at, all, sizes_now).is_err() {
+                        self.receipts_failed = true;
+                    }
+                } else if all && receipts::record(&self.dir, None, at, true, sizes_now).is_err() {
+                    self.receipts_failed = true;
+                }
                 self.next = time;
                 self.due = time
                     + Duration::from_secs(if interrupted {
@@ -429,9 +547,16 @@ impl Monitor {
                     } else {
                         21600
                     });
-                self.view.error =
-                    fs::write(self.dir.join("storage-report.txt"), self.view.encode()).is_err();
+                self.view.error = crate::files::replace(
+                    &self.dir.join("storage-report.txt"),
+                    self.view.encode().as_bytes(),
+                    true,
+                )
+                .is_err();
             } else {
+                self.worker_clear = false;
+                self.worker_manual = false;
+                self.worker_before = 0;
                 self.view.error = true;
                 self.view.clearing = false;
                 self.due = time + Duration::from_secs(600)
@@ -504,6 +629,7 @@ impl Monitor {
                 self.last_probe = at;
             }
             self.stop = Arc::default();
+            self.defer_ticks = 0;
             let stop = self.stop.clone();
             self.inspect = thread::Builder::new()
                 .name("storage-check".into())
@@ -545,15 +671,29 @@ impl Monitor {
         if clear {
             self.view.disks[0] = disk(b'C');
         }
+        let before = if clear { self.view.disks[0].free } else { 0 };
+        let manual = self.manual;
+        let order = scan::order(&self.tried, clear);
         self.stop = Arc::default();
+        self.defer_ticks = 0;
         let token = self.stop.clone();
         let dir = self.dir.clone();
         self.worker = thread::Builder::new()
             .name("storage".into())
-            .spawn(move || scan::run(&home, &dir, clear, &token))
+            .spawn(move || {
+                let _ =
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+                let result = scan::run(&home, &dir, clear, &token, order);
+                let _ =
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+                result
+            })
             .ok();
         self.view.busy = self.worker.is_some();
         self.view.clearing = self.view.busy && clear;
+        self.worker_clear = self.view.busy && clear;
+        self.worker_manual = manual;
+        self.worker_before = before;
         if !self.view.busy {
             self.view.error = true;
             self.manual = false;
@@ -582,6 +722,9 @@ mod tests {
         assert!(!Monitor::new(&path).view.auto);
         m.view.eligible[0] = GIB;
         m.view.checked = now();
+        for m in &mut m.view.measured[..4] {
+            *m = now();
+        }
         m.command(b'H');
         assert!(m.view.clearing);
         m.update(crate::coordination::Budget {
@@ -590,7 +733,9 @@ mod tests {
             reason: "paused",
         });
         assert!(!m.view.clearing && m.worker.is_none());
-        m.view.checked = now() - 601;
+        for m in &mut m.view.measured[..4] {
+            *m = now() - 601;
+        }
         m.command(b'H');
         assert!(!m.view.clearing);
         fs::remove_file(path.join("storage-auto.txt")).unwrap();
@@ -641,6 +786,7 @@ mod tests {
     }
     #[test]
     fn no_automatic_clean_without_consent_low_space_and_cooldown() {
+        let at = 100_000;
         let mut v = View::default();
         v.disks[0] = Drive {
             total: 256 * GIB,
@@ -648,36 +794,167 @@ mod tests {
             ..Default::default()
         };
         v.eligible[0] = GIB;
-        assert!(!allowed(&v, 90000));
         v.auto = true;
-        assert!(allowed(&v, 90000));
+        assert!(!allowed(&v, at));
+        for m in &mut v.measured[..4] {
+            *m = at - 100;
+        }
+        assert!(allowed(&v, at));
+        assert_eq!(v.measured[4], 0);
+        assert_eq!(v.measured[9], 0);
         v.partial = true;
-        assert!(!allowed(&v, 90000));
+        assert!(allowed(&v, at));
         v.partial = false;
+        v.auto = false;
+        assert!(!allowed(&v, at));
+        v.auto = true;
+        for i in 0..4 {
+            let m = v.measured[i];
+            v.measured[i] = 0;
+            assert!(!allowed(&v, at));
+            v.measured[i] = at - 86401;
+            assert!(!allowed(&v, at));
+            v.measured[i] = at - 86400;
+            assert!(allowed(&v, at));
+            v.measured[i] = m;
+        }
         v.held = true;
-        assert!(!allowed(&v, 90000));
+        assert!(!allowed(&v, at));
         v.held = false;
-        v.cleaned = 85000;
-        assert!(!allowed(&v, 90000));
-        v.cleaned = 0;
-        v.disks[0].free = LOW;
-        assert!(!allowed(&v, 90000));
+        v.disks[0].total = 0;
+        assert!(!allowed(&v, at));
+        v.disks[0].total = 256 * GIB;
+        v.disks[0].free = CRITICAL;
+        assert!(!allowed(&v, at));
+        v.disks[0].free = GIB;
+        v.eligible = [0; 4];
+        v.eligible[0] = (64 << 20) - 1;
+        assert!(!allowed(&v, at));
+        v.eligible[0] = 64 << 20;
+        assert!(allowed(&v, at));
+        v.cleaned = at - 86400 + 1;
+        assert!(!allowed(&v, at));
+        v.cleaned = at - 86400;
+        assert!(allowed(&v, at));
     }
     #[test]
     fn growth_and_wire_format() {
         let mut v = View::default();
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            complete: [true; COUNT],
+            ..Default::default()
+        };
         inv.sizes[1] = GIB;
-        v.finish(inv.clone(), 10);
+        v.finish(&inv, 10, 0);
         assert_eq!(v.growth[1], 0);
+        assert_eq!(v.measured[1], 10);
         inv.sizes[1] += 100;
-        v.finish(inv.clone(), 20);
+        v.finish(&inv, 20, 0);
         assert_eq!(v.growth[1], 100);
+        assert_eq!(v.previous, 10);
         assert_eq!(View::parse(&v.encode()[2..]), Some(v.clone()));
-        inv.partial = true;
-        v.finish(inv, 30);
-        assert_eq!(v.previous, 0);
+        let short = v.encode().rsplit_once(' ').unwrap().0.to_owned();
+        assert!(View::parse(&short).is_none());
+        let extra = format!("{} 1", v.encode());
+        assert!(View::parse(&extra).is_none());
+        inv.complete[1] = false;
+        inv.sizes[1] += 500;
+        v.finish(&inv, 30, 0);
+        assert_eq!(v.sizes[1], GIB + 100);
+        assert_eq!(v.measured[1], 20);
+        assert_eq!(v.checked, 30);
+        assert!(v.partial);
+        assert_eq!(v.previous, 20);
         assert!(View::parse("true false").is_none());
+    }
+    #[test]
+    fn interrupted_run_keeps_previous_complete_measurements() {
+        let mut v = View::default();
+        let mut first = Inventory {
+            complete: [true; COUNT],
+            ..Default::default()
+        };
+        first.sizes[1] = GIB;
+        first.sizes[2] = 2 * GIB;
+        first.drives[2] = 1;
+        first.eligible[2] = GIB;
+        v.finish(&first, 100, 0);
+        assert_eq!(v.measured[2], 100);
+        let mut second = Inventory::default();
+        second.complete[1] = true;
+        second.sizes[1] = GIB + 500;
+        second.eligible[1] = 50;
+        second.complete[3] = true;
+        second.sizes[3] = 7 * GIB;
+        second.drives[3] = 1;
+        v.finish(&second, 200, 0);
+        assert_eq!(
+            (v.sizes[1], v.measured[1], v.eligible[1]),
+            (GIB + 500, 200, 50)
+        );
+        assert_eq!(v.growth[1], 500);
+        assert_eq!(
+            (v.sizes[2], v.drives[2], v.measured[2], v.eligible[2]),
+            (2 * GIB, 1, 100, GIB)
+        );
+        assert_eq!(v.growth[2], 0);
+        assert_eq!((v.sizes[3], v.measured[3]), (7 * GIB, 200));
+        assert_eq!(v.previous, 100);
+        assert_eq!(v.checked, 200);
+        assert!(v.partial);
+    }
+    #[test]
+    fn corrupt_receipts_are_reported_and_left_alone() {
+        let path =
+            std::env::temp_dir().join(format!("saqr-storage-receipt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        let file = path.join("storage-receipts.csv");
+        fs::write(&file, b"not receipts").unwrap();
+        let m = Monitor::new(&path);
+        assert!(m.receipts_failed);
+        assert_eq!(fs::read(&file).unwrap(), b"not receipts");
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn growth_requires_a_complete_measurement_on_the_same_drive() {
+        let mut v = View::default();
+        let mut inv = Inventory::default();
+        inv.complete[2] = true;
+        inv.sizes[2] = GIB;
+        v.finish(&inv, 10, 0);
+        assert!(v.partial);
+        inv.sizes[2] = GIB + 50;
+        inv.drives[2] = 1;
+        v.finish(&inv, 20, 0);
+        assert_eq!((v.growth[2], v.previous), (0, 0));
+        inv.sizes[2] += 20;
+        v.finish(&inv, 30, 0);
+        assert_eq!((v.growth[2], v.previous), (20, 20));
+    }
+    #[test]
+    fn pressure_stop_tolerates_four_defer_ticks_but_not_five_or_hold() {
+        let mut ticks = 0;
+        for _ in 0..4 {
+            let (stop, next) = pressure_stop(false, true, false, false, true, ticks);
+            assert!(!stop);
+            ticks = next;
+        }
+        let (stop, next) = pressure_stop(false, true, false, false, true, ticks);
+        assert!(stop);
+        assert_eq!(next, 5);
+        assert_eq!(
+            pressure_stop(false, false, false, false, true, 5),
+            (false, 0)
+        );
+        assert_eq!(pressure_stop(true, false, false, false, true, 0), (true, 0));
+        assert_eq!(pressure_stop(true, false, true, true, true, 0), (true, 0));
+        assert_eq!(pressure_stop(false, true, false, true, true, 0), (true, 0));
+        assert_eq!(
+            pressure_stop(false, false, false, true, false, 0),
+            (true, 0)
+        );
+        assert_eq!(pressure_stop(false, true, true, false, true, 0), (false, 0));
     }
     #[test]
     #[ignore = "read-only benchmark on the installed user's folders"]
@@ -693,7 +970,13 @@ mod tests {
         let dir = std::env::current_dir().unwrap();
         for _ in 0..3 {
             let t = Instant::now();
-            let inv = scan::run(&home, &dir, false, &AtomicBool::new(false));
+            let inv = scan::run(
+                &home,
+                &dir,
+                false,
+                &AtomicBool::new(false),
+                scan::order(&[0; COUNT], false),
+            );
             println!("{:?} {inv:?}", t.elapsed());
             assert_eq!(inv.removed, 0);
         }

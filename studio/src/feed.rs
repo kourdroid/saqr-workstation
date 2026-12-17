@@ -417,6 +417,7 @@ fn reports() -> Vec<Report> {
 pub struct Data {
     pub sessions: Option<Arc<Vec<(u64, saqr::session::Recap)>>>,
     pub days: Option<Arc<Vec<saqr::daily::Day>>>,
+    pub receipts: Option<Arc<Vec<saqr::storage::Receipt>>>,
     pub online: bool,
     pub status: Status,
     pub total: u64,
@@ -474,6 +475,7 @@ pub fn watch() -> (mpsc::Sender<Request>, async_channel::Receiver<Data>) {
         }
         let mut groups = None;
         let mut days = None;
+        let mut receipts = None;
         let mut sessions = None;
         let mut counters = None;
         let mut extra = [None; 4];
@@ -510,6 +512,11 @@ pub fn watch() -> (mpsc::Sender<Request>, async_channel::Receiver<Data>) {
                 } else {
                     None
                 };
+                receipts = if page == 6 {
+                    saqr::storage::receipts(&home()).ok().map(Arc::new)
+                } else {
+                    None
+                };
                 groups = if matches!(page, 1 | 3) {
                     if counters.is_none() {
                         counters = saqr::counters::Counters::open();
@@ -536,6 +543,7 @@ pub fn watch() -> (mpsc::Sender<Request>, async_channel::Receiver<Data>) {
                     total: m.ullTotalPhys >> 20,
                     groups: groups.clone(),
                     days: days.clone(),
+                    receipts: receipts.clone(),
                     sessions: sessions.clone(),
                     extra,
                     reports: list.clone(),

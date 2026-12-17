@@ -142,6 +142,19 @@ impl Bridge {
             last_mode: None,
         }
     }
+    pub fn log(&self, title: &str, detail: &str) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if let Ok(mut feed) = self.data.lock() {
+            push(
+                &mut feed.events,
+                format!("E\t{now}\t{title}\t{detail}\n"),
+                64,
+            );
+        }
+    }
     pub fn publish(&mut self, u: Update<'_>) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -236,6 +249,10 @@ impl Bridge {
             feed.status.push_str(&format!(
                 "Z\t{reason} for PID {pid}. I’ll retry the priority check.\n"
             ));
+        } else if p.ledger_failed {
+            feed.status.push_str(
+                "Z\tI can’t save saqr-lowered.txt, so I’m not lowering any priorities. Check the SAQR folder and free space.\n",
+            );
         }
         for (pid, changes) in &p.released {
             let label = self

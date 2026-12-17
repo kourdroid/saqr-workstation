@@ -1,8 +1,7 @@
 //! One aggregate per foreground interval. Never log executable paths, PIDs or command lines.
 use crate::health::Memory;
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -249,34 +248,24 @@ pub fn reports(dir: &Path) -> io::Result<Vec<(u64, Recap)>> {
 fn append(path: &Path, row: &str) -> io::Result<()> {
     let data = load(path)?;
     let legacy = data.lines().next() == Some(HEADER);
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&tmp)?;
-    let result = (|| {
-        writeln!(file, "{}", header())?;
-        for old in data
-            .lines()
-            .skip(1.max(data.lines().count().saturating_sub(LIMIT - 1)))
-        {
-            writeln!(
-                file,
-                "{old}{}",
-                if legacy {
-                    ",,,,,,,,"
-                } else if data.lines().next() == Some(previous_header().as_str()) {
-                    ",,"
-                } else {
-                    ""
-                }
-            )?;
-        }
-        writeln!(file, "{row}")?;
-        drop(file);
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
+    let mut out = format!("{}\n", header());
+    for old in data
+        .lines()
+        .skip(1.max(data.lines().count().saturating_sub(LIMIT - 1)))
+    {
+        out.push_str(old);
+        out.push_str(if legacy {
+            ",,,,,,,,"
+        } else if data.lines().next() == Some(previous_header().as_str()) {
+            ",,"
+        } else {
+            ""
+        });
+        out.push('\n');
     }
-    result
+    out.push_str(row);
+    out.push('\n');
+    crate::files::replace(path, out.as_bytes(), false)
 }
 pub struct Sessions {
     path: PathBuf,

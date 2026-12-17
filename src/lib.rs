@@ -2,6 +2,7 @@ pub mod activity;
 pub mod coordination;
 pub mod counters;
 pub mod daily;
+pub mod files;
 pub mod forecast;
 pub mod health;
 pub mod review;
