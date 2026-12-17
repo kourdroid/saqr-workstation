@@ -713,6 +713,23 @@ impl Detector {
         verdict
     }
 
+    /// Games found this session, lowercased.
+    pub fn found(&self) -> impl Iterator<Item = &str> {
+        self.games.keys().map(String::as_str)
+    }
+    /// Whether `path` is a game, or would count as one when shown full screen.
+    pub fn could_be_game(&self, path: &str) -> bool {
+        let empty = Libraries::default();
+        self.games.contains_key(cache_key(path).as_str())
+            || judge(
+                path,
+                true,
+                self.libraries.as_ref().unwrap_or(&empty),
+                &file_exists,
+            )
+            .is_some()
+    }
+
     fn libs_stale(&self, now: Instant) -> bool {
         match self.discovered_at {
             Some(at) => now.saturating_duration_since(at) >= REDISCOVER_INTERVAL,

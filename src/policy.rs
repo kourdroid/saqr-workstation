@@ -75,18 +75,21 @@ fn image(p: &OwnedHandle) -> Image {
     path[..n as usize].to_vec()
 }
 pub fn foreground() -> (u32, Image) {
+    let (_, pid, path) = foreground_window();
+    (pid, path)
+}
+/// The window in front with its process, read once so both always describe the same app.
+pub fn foreground_window() -> (isize, u32, Image) {
     let mut pid = 0;
     unsafe {
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        let window = GetForegroundWindow();
+        GetWindowThreadProcessId(window, &mut pid);
         let path = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))
             .as_ref()
             .map(image)
             .unwrap_or_default();
-        (pid, path)
+        (window as isize, pid, path)
     }
-}
-pub fn front_window() -> isize {
-    unsafe { GetForegroundWindow() as isize }
 }
 fn priority(t: &OwnedHandle) -> i32 {
     unsafe { GetThreadPriority(t.as_raw_handle()) }
@@ -406,8 +409,11 @@ impl Policy {
         }
     }
     pub fn approve(&mut self, path: &str) {
+        let wide: Vec<u16> = path.encode_utf16().collect();
         for list in [&mut self.workers, &mut self.desktop] {
-            list.push(path.encode_utf16().collect());
+            if !matches(list, &wide, false) {
+                list.push(wide.clone());
+            }
         }
     }
     pub fn approved(&self, gaming: bool) -> Vec<String> {

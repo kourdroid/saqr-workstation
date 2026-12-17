@@ -576,7 +576,7 @@ impl Studio {
                             .child(text(mem(m.free), 26., INK).font_weight(FontWeight::SEMIBOLD))
                             .child(text("free", 13., DIM)),
                     )
-                    .when(!note.is_empty(), |d| {
+                    .when(!note.is_empty() && !s.pressure(), |d| {
                         d.child(text(note, 14., if alert { WARN } else { DIM }))
                     }),
             );

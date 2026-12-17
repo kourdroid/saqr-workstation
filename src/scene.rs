@@ -106,7 +106,14 @@ impl Scene {
         }
         found
     }
-    pub fn samples(&self, approved: &[String], front: u32, recent: &[u32]) -> Vec<Sample<'_>> {
+    /// Games and apps in use are marked in use, so they are never suggested.
+    pub fn samples(
+        &self,
+        approved: &[String],
+        games: &[String],
+        front: u32,
+        recent: &[u32],
+    ) -> Vec<Sample<'_>> {
         let used: HashSet<usize> = recent
             .iter()
             .chain([&front])
@@ -120,7 +127,8 @@ impl Scene {
                 Some(Sample {
                     path,
                     cores: row.cores?,
-                    in_use: self.owner.get(&row.id).is_none_or(|w| used.contains(w)),
+                    in_use: self.owner.get(&row.id).is_none_or(|w| used.contains(w))
+                        || games.iter().any(|g| g.eq_ignore_ascii_case(path)),
                     approved: approved.iter().any(|a| a.eq_ignore_ascii_case(path)),
                 })
             })

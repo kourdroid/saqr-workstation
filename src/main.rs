@@ -131,7 +131,7 @@ impl App {
     fn refresh(&mut self, add: bool, tick: bool) {
         focus::acknowledge();
         let mut manual = false;
-        let mut approved = None;
+        let mut approved = Vec::new();
         let mut trim = None;
         while let Ok((cmd, target)) = self.bridge.controls.try_recv() {
             match cmd {
@@ -144,9 +144,14 @@ impl App {
                 b'O' => self.mode = Mode::GamesOnly,
                 b'L' => trim = Some(target),
                 b'K' => {
-                    let (path, note) = self.suggest.allow(target);
+                    let detector = &self.detector;
+                    let listed = &self.games;
+                    let (path, note) = self.suggest.allow(target, |p| {
+                        policy::matches(listed, &p.encode_utf16().collect::<Vec<_>>(), false)
+                            || detector.could_be_game(p)
+                    });
                     self.bridge.log("Suggestion", &note);
-                    approved = path;
+                    approved.extend(path);
                 }
                 b'Q' => {
                     let note = self.suggest.dismiss(target);
@@ -162,17 +167,17 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(path) = approved {
+        for path in approved {
             self.policy.approve(&path);
         }
         if tick {
             self.ticks += 1;
             self.meter.update();
         }
-        let (pid, front) = policy::foreground();
+        let (window, pid, front) = policy::foreground_window();
         let listed = policy::matches(&self.games, &front, false);
         let path = String::from_utf16_lossy(&front);
-        let found = (!listed).then(|| self.detector.check(&path, policy::front_window()));
+        let found = (!listed).then(|| self.detector.check(&path, window));
         let matched = listed || found.flatten().is_some();
         self.capture
             .refresh(pid, listed, !self.paused && self.mode != Mode::Work);
@@ -200,9 +205,7 @@ impl App {
             .iter()
             .map(|p| String::from_utf16_lossy(p))
             .collect();
-        if matched && !listed {
-            games.push(path);
-        }
+        games.extend(self.detector.found().map(str::to_owned));
         if eligible && desktop.is_some() {
             self.policy.touch(pid);
         }
@@ -447,8 +450,12 @@ impl App {
                     .zip(cpu)
                     .is_some_and(|(t, v)| v >= t.enter_cpu);
             let samples = if contended {
-                self.scene
-                    .samples(&self.policy.approved(gaming), pid, &self.policy.recent())
+                self.scene.samples(
+                    &self.policy.approved(gaming),
+                    games,
+                    pid,
+                    &self.policy.recent(),
+                )
             } else {
                 Vec::new()
             };

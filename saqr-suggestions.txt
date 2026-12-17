@@ -1,0 +1,65 @@
+saqr-advisor 1
+E	20804	C:\Program Files\Docker\Docker\resources\com.docker.backend.exe
+E	20804	C:\Program Files\FxSound LLC\FxSound\FxSound.exe
+E	20804	C:\Program Files\Google\Drive File Stream\135.0.1.0\crashpad_handler.exe
+E	20804	C:\Program Files\NVIDIA Corporation\NvContainer\nvcontainer.exe
+E	20804	C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA Overlay.exe
+E	20804	C:\Program Files\NVIDIA Corporation\NVIDIA App\ShadowPlay\nvsphelper64.exe
+E	20804	C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2647.101.0_x64__cv1g1gvanyjgm\WhatsApp.Root.exe
+B	20804	20804	2019	4095571d4985a57a	C:\Program Files\WindowsApps\Claude_19.28495.1.0_x64__pzs8sxrjxfjjc\app\claude.exe
+E	20804	C:\Program Files\WindowsApps\Microsoft.CommandPalette_0.13.13001.0_x64__8wekyb3d8bbwe\Microsoft.CmdPal.UI.exe
+E	20804	C:\Program Files\WindowsApps\Microsoft.WidgetsPlatformRuntime_1.6.19.0_x64__8wekyb3d8bbwe\WidgetService\WidgetService.exe
+E	20804	C:\Program Files\WindowsApps\MicrosoftWindows.Client.WebExperience_526.28801.60.0_x64__cw5n1h2txyewy\WidgetBoard.exe
+E	20804	C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe
+E	20804	C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app\resources\plugins\openai-bundled\plugins\chrome\extension-host\windows\x64\extension-host.exe
+E	20804	C:\Program Files\WSL\wsl.exe
+E	20804	C:\Program Files\WSL\wslhost.exe
+E	20804	C:\ProgramData\Lenovo\Udc\Hosts\x64\MessagingPlugin.exe
+E	20804	C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\DefenderSessionHelper.exe
+E	20804	C:\Users\Mehdi\.codex\packages\standalone\releases\0.178.0-x86_64-pc-windows-msvc\bin\codex.exe
+E	20804	C:\Users\Mehdi\.local\bin\uv.exe
+E	20804	C:\Users\Mehdi\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\claude-code\2.1.345\a93061786b48\claude.exe
+E	20804	C:\Users\Mehdi\AppData\Local\PowerToys\PowerToys.Awake.exe
+E	20804	C:\Users\Mehdi\AppData\Local\PowerToys\PowerToys.exe
+E	20804	C:\Users\Mehdi\AppData\Local\PowerToys\PowerToys.FancyZones.exe
+E	20804	C:\Users\Mehdi\AppData\Local\PowerToys\WinUI3Apps\PowerToys.ColorPickerUI.exe
+E	20804	C:\Users\Mehdi\AppData\Local\PowerToys\WinUI3Apps\PowerToys.Peek.UI.exe
+E	20804	C:\Users\Mehdi\AppData\Local\Programs\antigravity\Antigravity.exe
+E	20804	C:\Users\Mehdi\AppData\Local\Programs\Syncthing\syncthing.exe
+E	20804	C:\Users\Mehdi\AppData\Local\rustyfiles\current\directlook.exe
+E	20804	C:\Users\Mehdi\AppData\Local\rustyfiles\current\rustyfiles.exe
+E	20804	C:\Users\Mehdi\AppData\Local\WisprFlow\app-1.6.1869\resources\Release\Wispr Flow Helper.exe
+E	20804	C:\Users\Mehdi\AppData\Local\WisprFlow\app-1.6.1869\Wispr Flow.exe
+B	20804	20804	17185	40cb44b710423d40	C:\Users\Mehdi\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe
+B	20804	20804	4050	40b3543c4a622a52	C:\Users\Mehdi\AppData\Roaming\npm\node_modules\deno\deno.exe
+E	20804	C:\Users\Mehdi\scoop\apps\git\2.55.0\usr\bin\bash.exe
+E	20804	C:\Users\Mehdi\scoop\apps\git\2.55.0\usr\bin\sh.exe
+E	20804	C:\Users\Mehdi\scoop\apps\git\2.55.0\usr\bin\sleep.exe
+E	20804	C:\Users\Mehdi\scoop\apps\git\2.55.0\usr\bin\ssh.exe
+E	20804	C:\Windows\explorer.exe
+E	20804	C:\Windows\System32\ApplicationFrameHost.exe
+E	20804	C:\Windows\System32\audiodg.exe
+E	20804	C:\Windows\System32\backgroundTaskHost.exe
+E	20804	C:\Windows\System32\cmd.exe
+E	20804	C:\Windows\System32\dllhost.exe
+E	20804	C:\Windows\System32\DriverStore\FileRepository\ipf_cpu.inf_amd64_15575ddcbffc1fc6\ipf_helper.exe
+E	20804	C:\Windows\System32\DriverStore\FileRepository\lenovofnandfunctionkeys.inf_amd64_5e21bf389d23855a\FnHotkeyCapsLKNumLK.exe
+E	20804	C:\Windows\System32\DriverStore\FileRepository\lenovofnandfunctionkeys.inf_amd64_5e21bf389d23855a\FnHotkeyUtility.exe
+E	20804	C:\Windows\System32\NahimicAPO4Volume.exe
+E	20804	C:\Windows\System32\NahimicSvc64.exe
+E	20804	C:\Windows\System32\RuntimeBroker.exe
+E	20804	C:\Windows\System32\sihost.exe
+E	20804	C:\Windows\System32\svchost.exe
+E	20804	C:\Windows\System32\taskhostw.exe
+E	20804	C:\Windows\System32\wbem\unsecapp.exe
+E	20804	C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe
+E	20804	C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\CrossDeviceResume.exe
+E	20804	C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe
+E	20804	C:\Windows\SysWOW64\dllhost.exe
+E	20804	C:\Windows\SysWOW64\NahimicSvc32.exe
+B	20804	20804	4037	40a30d9cec1e2812	D:\BraveSoftware\Brave-Browser\Application\brave.exe
+B	20804	20804	24256	40d33c0b828abbe4	D:\DevCache\npm\_npx\9ec17c29a94a501f\node_modules\bun\bin\bun.exe
+B	20804	20804	4049	40a8bb1262398e9a	D:\DevCache\rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\clippy-driver.exe
+B	20804	20804	14160	40ed5f421ed40c1f	D:\DevCache\rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\rustc.exe
+B	20804	20804	32387	40f23686b4ce548d	D:\DevCache\rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustc.exe
+B	20804	20804	28212	40e03b0b3e18b97c	D:\Projects\WorkstationController\target\debug\build\saqr\f3b0ac1cb5b1fe7c\out\saqr-f3b0ac1cb5b1fe7c.exe

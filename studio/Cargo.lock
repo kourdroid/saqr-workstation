@@ -3887,14 +3887,14 @@ dependencies = [
 
 [[package]]
 name = "saqr"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "saqr-studio"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "async-channel",
  "gpui",

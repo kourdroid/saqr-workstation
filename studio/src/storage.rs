@@ -184,7 +184,9 @@ impl Studio {
                 }),
         );
         if i.reviewed == 0 {
-            return d;
+            return d.when(i.active != "development", |d| {
+                d.child(text("Not checked yet", 14., DIM))
+            });
         }
         for (name, _, bytes, _, old) in i.folders.iter().filter(|f| f.2 > 0) {
             d = d.child(
@@ -225,7 +227,9 @@ impl Studio {
                 }),
         );
         if i.checked == 0 {
-            return d;
+            return d.when(i.active != "writes", |d| {
+                d.child(text("Not checked yet", 14., DIM))
+            });
         }
         for (name, n) in &i.notes {
             d = d.child(
