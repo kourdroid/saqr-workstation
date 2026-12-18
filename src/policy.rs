@@ -99,7 +99,7 @@ fn set(t: &OwnedHandle, level: i32) -> bool {
 }
 
 use crate::pressure::{Demand, THREADS};
-use saqr::{brain::Tuning, scene::Scene};
+use saqr::{brain::Tuning, cores, scene::Scene};
 use std::time::Instant;
 // A cycle or an implausibly deep chain is ambiguous. Skip that candidate.
 fn reaches(tree: &HashMap<u32, u32>, mut id: u32, target: u32) -> bool {
@@ -187,13 +187,15 @@ struct Lowered {
     pid: u32,
     entry: Entry,
     handle: OwnedHandle,
+    placed: bool,
 }
 impl Lowered {
-    fn ready(&self) -> bool {
+    fn ready(&self, gaming: bool) -> bool {
         unsafe {
             WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT
                 && GetProcessIdOfThread(self.handle.as_raw_handle()) == self.pid
                 && priority(&self.handle) == THREAD_PRIORITY_NORMAL
+                && !(gaming && !cores::selected_sets(&self.handle).is_empty())
         }
     }
 }
@@ -201,15 +203,24 @@ fn apply_lowered(
     dir: Option<&Path>,
     ledger: &[Entry],
     batch: Vec<Lowered>,
+    gaming: bool,
 ) -> Option<Vec<Lowered>> {
     if let Some(dir) = dir
         && !recovery::write_ledger(dir, ledger)
     {
         return None;
     }
+    let sets = if gaming {
+        cores::efficiency_sets()
+    } else {
+        Vec::new()
+    };
     let mut applied = Vec::new();
-    for item in batch {
-        if item.ready() && set(&item.handle, THREAD_PRIORITY_BELOW_NORMAL) {
+    for mut item in batch {
+        if item.ready(gaming) && set(&item.handle, THREAD_PRIORITY_BELOW_NORMAL) {
+            if !sets.is_empty() && cores::select_sets(&item.handle, &sets) {
+                item.placed = true;
+            }
             applied.push(item);
         }
     }
@@ -236,6 +247,7 @@ pub struct Policy {
     ledger_dir: Option<PathBuf>,
     pub ledger_failed: bool,
     overrides: HashMap<u32, OwnedHandle>,
+    gaming: bool,
     pub discoveries: u64,
     pub scans: u64,
 }
@@ -255,6 +267,7 @@ impl Policy {
             ledger_dir: None,
             ledger_failed: false,
             overrides: HashMap::new(),
+            gaming: false,
             discoveries: 0,
             scans: 0,
         }
@@ -307,6 +320,7 @@ impl Policy {
         self.thread_refresh = None;
         self.reconcile();
         self.overrides.clear();
+        self.gaming = false;
     }
     fn reconcile(&mut self) {
         self.overrides.retain(|_, t| alive(t));
@@ -334,6 +348,13 @@ impl Policy {
                     if keep {
                         return true;
                     }
+                    if lowered.placed {
+                        if !cores::clear_sets(t) {
+                            self.retry = Some((pid, unsafe { GetLastError() }));
+                            return true;
+                        }
+                        lowered.placed = false;
+                    }
                     if set(t, THREAD_PRIORITY_NORMAL) {
                         self.changes.restored += 1;
                         false
@@ -355,6 +376,9 @@ impl Policy {
         // Remember outside changes for the entire game session, including relief periods.
         for id in external {
             if let Some(lowered) = self.changed.remove(&id) {
+                if lowered.placed {
+                    cores::clear_sets(&lowered.handle);
+                }
                 self.changes.external += 1;
                 self.overrides.insert(id, lowered.handle);
             }
@@ -386,13 +410,15 @@ impl Policy {
         }
     }
     fn lower_batch(&mut self, mut batch: Vec<Lowered>) {
-        batch.retain(Lowered::ready);
+        let gaming = self.gaming;
+        batch.retain(|item| item.ready(gaming));
         if batch.is_empty() {
             return;
         }
         let expected = batch.len();
         let ledger = self.ledger_entries(&batch);
-        let Some(applied) = apply_lowered(self.ledger_dir.as_deref(), &ledger, batch) else {
+        let Some(applied) = apply_lowered(self.ledger_dir.as_deref(), &ledger, batch, self.gaming)
+        else {
             self.ledger_failed = true;
             return;
         };
@@ -435,6 +461,10 @@ impl Policy {
     }
     pub fn sample(&mut self, host: Option<f64>, tuning: &Tuning, scene: &mut Scene, front: Focus) {
         use crate::pressure::{DesktopScan, desktop_scan};
+        self.gaming = front.gaming;
+        if !front.gaming && self.changed.values().any(|lowered| lowered.placed) {
+            self.restore();
+        }
         let now = Instant::now();
         let age = self.discovery.map(|last| now.duration_since(last));
         let hot = host.is_some_and(|v| v >= tuning.enter_cpu);
@@ -552,7 +582,11 @@ impl Policy {
                     && !self.overrides.contains_key(&tid)
                     && !self.changed.contains_key(&tid)
                     && let Some(t) = owned(OpenThread(
-                        THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
+                        THREAD_QUERY_INFORMATION
+                            | THREAD_SET_INFORMATION
+                            | THREAD_QUERY_LIMITED_INFORMATION
+                            | THREAD_SET_LIMITED_INFORMATION
+                            | THREAD_SYNCHRONIZE,
                         0,
                         tid,
                     ))
@@ -571,6 +605,7 @@ impl Policy {
                             tid_born,
                         },
                         handle: t,
+                        placed: false,
                     });
                 }
                 more = Thread32Next(snap, &mut te);
@@ -795,7 +830,11 @@ mod tests {
     fn open_thread(tid: u32) -> OwnedHandle {
         let raw = unsafe {
             OpenThread(
-                THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
+                THREAD_QUERY_INFORMATION
+                    | THREAD_SET_INFORMATION
+                    | THREAD_QUERY_LIMITED_INFORMATION
+                    | THREAD_SET_LIMITED_INFORMATION
+                    | THREAD_SYNCHRONIZE,
                 0,
                 tid,
             )
@@ -839,6 +878,7 @@ mod tests {
                     tid_born: recovery::thread_creation(&handle).unwrap(),
                 },
                 handle,
+                placed: false,
             }
         }
     }
@@ -893,6 +933,35 @@ mod tests {
         let mut policy = Policy::new(vec![], vec![]).with_ledger(&dir);
         policy.lower_batch(vec![pending]);
         assert_eq!(policy.count(), 0);
+        assert!(!dir.join(recovery::LEDGER_FILE).exists());
+        drop(policy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gaming_places_and_restores_efficiency_sets() {
+        let efficiency = cores::efficiency_sets();
+        if efficiency.is_empty() {
+            return;
+        }
+        let dir = temp_dir("efficiency");
+        let parked = ParkedThread::new();
+        let mut policy = Policy::new(vec![], vec![]).with_ledger(&dir);
+        policy.gaming = true;
+        policy.lower_batch(vec![parked.pending()]);
+        assert_eq!(policy.count(), 1);
+        let handle = open_thread(parked.tid);
+        assert_eq!(priority(&handle), THREAD_PRIORITY_BELOW_NORMAL);
+        let mut placed = cores::selected_sets(&handle);
+        placed.sort_unstable();
+        let mut wanted = efficiency;
+        wanted.sort_unstable();
+        assert_eq!(placed, wanted);
+
+        policy.restore();
+        assert_eq!(policy.count(), 0);
+        assert_eq!(priority(&handle), THREAD_PRIORITY_NORMAL);
+        assert!(cores::selected_sets(&handle).is_empty());
         assert!(!dir.join(recovery::LEDGER_FILE).exists());
         drop(policy);
         fs::remove_dir_all(&dir).unwrap();
@@ -1021,7 +1090,12 @@ mod tests {
                 tid,
                 tid_born: recovery::thread_creation(&handle).unwrap(),
             };
-            policy.lower_batch(vec![Lowered { pid, entry, handle }]);
+            policy.lower_batch(vec![Lowered {
+                pid,
+                entry,
+                handle,
+                placed: false,
+            }]);
             assert!(!policy.ledger_failed);
             assert_eq!(policy.count(), 1);
             println!("READY");

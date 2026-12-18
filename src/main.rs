@@ -27,7 +27,12 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{
+                CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            },
+        },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     w,
@@ -113,6 +118,7 @@ struct App {
     started: std::time::Instant,
     watch: focus::Watch,
     interval: u32,
+    front_window: (isize, Option<std::time::Instant>),
     meter: health::Meter,
     sessions: session::Sessions,
     journal: saqr::daily::Journal,
@@ -175,6 +181,9 @@ impl App {
             self.meter.update();
         }
         let (window, pid, front) = policy::foreground_window();
+        if self.front_window.0 != window {
+            self.front_window = (window, Some(std::time::Instant::now()));
+        }
         let listed = policy::matches(&self.games, &front, false);
         let path = String::from_utf16_lossy(&front);
         let found = (!listed).then(|| self.detector.check(&path, window));
@@ -270,7 +279,10 @@ impl App {
         let interval = focus::interval(
             self.watch.live(),
             self.active,
-            self.policy.count() > 0 || self.review.running() || self.storage.active(),
+            self.policy.count() > 0
+                || self.review.running()
+                || self.storage.active()
+                || focus::settling(self.front_window.1, std::time::Instant::now()),
         );
         if self.interval != interval {
             if unsafe { SetTimer(self.icon.hWnd, 1, interval, None) } == 0 {
@@ -438,7 +450,6 @@ impl App {
         let decision = self.brain.decide(&Reading {
             now_ms: self.started.elapsed().as_millis() as u64,
             front,
-            front_id: pid,
             cpu,
             front_cores: if seen { self.scene.cores(pid) } else { None },
             input_idle_ms: health::input_idle_ms(),
@@ -649,6 +660,7 @@ fn main() -> std::process::ExitCode {
         if exists {
             return 1.into();
         }
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         let recovered = recovery::recover(dir);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(window),
@@ -705,6 +717,7 @@ fn main() -> std::process::ExitCode {
             active: false,
             watch: focus::Watch::start(),
             interval: 0,
+            front_window: (0, None),
             meter: health::Meter::default(),
             sessions: session::Sessions::new(dir),
             journal: saqr::daily::Journal::new(dir),

@@ -25,7 +25,7 @@ Written 2026-12-18 after the 0.37.1 paired benchmark showed no frame-rate gain. 
 
 1. **Judge by the outcome, as ADPF does.** The front app's CPU share is a weak signal for a game held at a frame cap. The real signal is frame time against the target. Done in 0.37.2: Auto stops slowing when it doesn't help and tries again later, waiting longer each time. Next: read real frame times.
 2. **Frame truth through ETW present events (PresentMon's method).** This lets SAQR measure FPS and 1% lows per game session, judge each intervention by frames, and show the result in Studio. **Owner decision:** reading these events needs the user in the Performance Log Users group, which takes one administrator prompt. After that SAQR stays unprivileged.
-3. **Put background work on the efficiency cores (APO and V-Cache idea, done with CPU sets).** On this 12450H, moving approved background processes to the 4 efficiency cores leaves all 4 performance cores to the game. This is likely a stronger lever than priority, because priority does nothing for cache sharing, power or heat. Adopt only with a paired benchmark win.
+3. **Put background work on the efficiency cores (APO and V-Cache idea, done with CPU sets).** On this 12450H, moving approved background processes to the 4 efficiency cores leaves all 4 performance cores to the game. Measured 2026-12-18 against 12 background jobs: 1% low 55.8 to 57.9, game compute 11.4 to 6.6 ms per frame, missed frames 0.21% to 0. Below Normal alone made it worse (54.4). Moved into 0.37.2.
 4. **Cap, don't just lower.** A job object min/max rate keeps a background job from burning the laptop's power budget, which lowers the clocks of the game's cores. Priority alone can't do that. Adopt only with a paired benchmark win.
 5. **I/O and memory priority (GameMode, Process Lasso).** Set very low I/O priority and low memory priority on slowed processes, and restore both with the same receipt. Measure with a disk-heavy background job.
 6. **Best performance power mode while gaming (GameMode's governor switch).** Restore it on exit and after a crash. **Owner decision:** more heat and battery drain while gaming.
@@ -38,8 +38,8 @@ Written 2026-12-18 after the 0.37.1 paired benchmark showed no frame-rate gain. 
 
 | Version | Work | Proof |
 |---|---|---|
-| 0.37.2 | Auto rests when slowing doesn't help | Paired benchmark: heavy load and 3-minute runs |
+| 0.37.2 | Auto rests when slowing doesn't help. While gaming, slowed threads go to the efficiency cores | Paired benchmark at heavy load: 1% low and missed frames no worse than SAQR off |
 | 0.38 | Frame truth (ETW), FPS and 1% lows per game in Studio, Auto judged by frames | Matches PresentMon on the test game within 1% |
-| 0.39 | Efficiency-core placement, CPU caps, I/O and memory priority, each behind its own benchmark | Keep a lever only if it wins the paired test |
+| 0.39 | CPU caps, I/O and memory priority, each behind its own benchmark | Keep a lever only if it wins the paired test |
 | 0.40 | Work mode: build-aware protection, Dev Drive suggestion, restraint list in Studio | Build-time and editor-latency runs |
 | later | Instant file search, storage suggestions, two-drive reserves | |

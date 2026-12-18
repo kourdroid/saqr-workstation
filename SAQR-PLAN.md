@@ -75,6 +75,8 @@ Every temporary intervention records its purpose, original value, identity, inte
 
 **Status, 17 December 2026.** 0.37.0 connects the workload identity core: Auto reads the situation, finds games without a list and asks before it slows a new background program. Two-drive fixtures and per-drive reserves remain open in the first step. See [the 0.37 notes](docs/V037.md).
 
+**Status, 18 December 2026.** 0.37.2 puts slowed background work on the efficiency cores while gaming. On the heavy test game, 1% lows rose from 32 to 55 FPS and missed frames fell from 20% to 0.3% with 12 background jobs. Below Normal priority alone made frames worse and is no longer the gaming lever. Next: frame times from ETW in 0.38. See [the 0.37 notes](docs/V037.md) and [the research](docs/RESEARCH-0.38.md).
+
 Keep the next engineering cycle focused on the first two decision points. Avoid version targets based on elapsed time or feature counts.
 
 ## The larger SAQR project

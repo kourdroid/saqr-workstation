@@ -1,5 +1,8 @@
 //! Write-ahead ledger for lowered worker threads and startup recovery.
-use saqr::health::{identity_and_ticks, ticks};
+use saqr::{
+    cores,
+    health::{identity_and_ticks, ticks},
+};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -231,7 +234,11 @@ fn recover_entry(entry: &Entry) -> Outcome {
             None => return Outcome::Denied,
         }
         let raw_t = OpenThread(
-            THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
+            THREAD_QUERY_INFORMATION
+                | THREAD_SET_INFORMATION
+                | THREAD_QUERY_LIMITED_INFORMATION
+                | THREAD_SET_LIMITED_INFORMATION
+                | THREAD_SYNCHRONIZE,
             0,
             entry.tid,
         );
@@ -259,6 +266,11 @@ fn recover_entry(entry: &Entry) -> Outcome {
             THREAD_PRIORITY_BELOW_NORMAL => {}
             i32::MAX => return Outcome::Denied,
             _ => return Outcome::External,
+        }
+        if cores::placed_by_saqr(&cores::selected_sets(&t), &cores::efficiency_sets())
+            && !cores::clear_sets(&t)
+        {
+            return Outcome::Denied;
         }
         if SetThreadPriority(t.as_raw_handle(), THREAD_PRIORITY_NORMAL) != 0 {
             Outcome::Restored
@@ -334,7 +346,11 @@ mod tests {
     fn open_thread(tid: u32) -> OwnedHandle {
         let raw = unsafe {
             OpenThread(
-                THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
+                THREAD_QUERY_INFORMATION
+                    | THREAD_SET_INFORMATION
+                    | THREAD_QUERY_LIMITED_INFORMATION
+                    | THREAD_SET_LIMITED_INFORMATION
+                    | THREAD_SYNCHRONIZE,
                 0,
                 tid,
             )
@@ -525,6 +541,67 @@ mod tests {
         let r = recover(&dir);
         assert_eq!((r.restored, r.gone, r.external, r.denied), (1, 0, 0, 0));
         assert_eq!(priority_of(&parked.thread), THREAD_PRIORITY_NORMAL);
+        assert!(!dir.join(LEDGER_FILE).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_clears_efficiency_cpu_sets() {
+        let efficiency = cores::efficiency_sets();
+        if efficiency.is_empty() {
+            return;
+        }
+        let dir = temp_dir("efficiency-sets");
+        let parked = Parked::new();
+        let (pid, pid_born) = process_identity();
+        let entry = Entry {
+            pid,
+            pid_born,
+            tid: parked.tid,
+            tid_born: thread_creation(&parked.thread).unwrap(),
+        };
+        assert!(set_priority(&parked.thread, THREAD_PRIORITY_BELOW_NORMAL));
+        assert!(cores::select_sets(&parked.thread, &efficiency));
+        assert!(write_ledger(&dir, &[entry]));
+        let r = recover(&dir);
+        assert_eq!((r.restored, r.gone, r.external, r.denied), (1, 0, 0, 0));
+        assert_eq!(priority_of(&parked.thread), THREAD_PRIORITY_NORMAL);
+        assert!(cores::selected_sets(&parked.thread).is_empty());
+        assert!(!dir.join(LEDGER_FILE).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_keeps_cpu_sets_with_non_efficiency_id() {
+        let efficiency = cores::efficiency_sets();
+        if efficiency.is_empty() {
+            return;
+        }
+        let other = cores::all_sets()
+            .into_iter()
+            .find(|id| !efficiency.contains(id))
+            .expect("non-efficiency CPU set");
+        let selected = vec![efficiency[0], other];
+        let dir = temp_dir("mixed-sets");
+        let parked = Parked::new();
+        let (pid, pid_born) = process_identity();
+        let entry = Entry {
+            pid,
+            pid_born,
+            tid: parked.tid,
+            tid_born: thread_creation(&parked.thread).unwrap(),
+        };
+        assert!(set_priority(&parked.thread, THREAD_PRIORITY_BELOW_NORMAL));
+        assert!(cores::select_sets(&parked.thread, &selected));
+        assert!(write_ledger(&dir, &[entry]));
+        let r = recover(&dir);
+        assert_eq!((r.restored, r.gone, r.external, r.denied), (1, 0, 0, 0));
+        assert_eq!(priority_of(&parked.thread), THREAD_PRIORITY_NORMAL);
+        let mut kept = cores::selected_sets(&parked.thread);
+        kept.sort_unstable();
+        let mut wanted = selected;
+        wanted.sort_unstable();
+        assert_eq!(kept, wanted);
         assert!(!dir.join(LEDGER_FILE).exists());
         fs::remove_dir_all(&dir).unwrap();
     }

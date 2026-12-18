@@ -28,7 +28,6 @@ pub enum Situation {
 pub struct Reading {
     pub now_ms: u64,
     pub front: Front,
-    pub front_id: u32,
     pub cpu: Option<f64>,
     pub front_cores: Option<f64>,
     pub input_idle_ms: Option<u64>,
@@ -70,6 +69,8 @@ const LEAVE_CPU_GAP: f64 = 15.0;
 const LEVEL_CPU_STEP: f64 = 5.0;
 const MIN_HELP_GAIN: f64 = 0.10;
 const MIN_JUDGED_CORES: f64 = 0.25;
+// A game held at a frame cap uses fewer cores when it runs better, so its core count cannot judge an intervention.
+const JUDGED_BY_CORES: [bool; 4] = [false, true, true, true];
 const HELP_GAIN_FRACTION: f64 = 0.10;
 const HIST_LEN: usize = 3;
 const SLOTS: usize = 4;
@@ -164,7 +165,6 @@ struct Backoff {
     rest_until_ms: u64,
     rests: u8,
     probing: bool,
-    owner: u32,
 }
 
 impl Backoff {
@@ -281,13 +281,6 @@ impl Brain {
         self.last_now_ms = Some(now);
 
         let situation = self.classify(r.front, r.input_idle_ms, cores, now);
-        if situation == Situation::Gaming {
-            let game = &mut self.backoff[0];
-            if game.owner != r.front_id {
-                game.owner = r.front_id;
-                game.settle();
-            }
-        }
 
         for slot in &mut self.backoff {
             slot.decay(now);
@@ -407,6 +400,7 @@ impl Brain {
         } else if self.prev_lowered == 0
             && lowered > 0
             && let Some(slot) = slot
+            && JUDGED_BY_CORES[slot]
         {
             self.watch = Some(Watch {
                 slot,
@@ -562,7 +556,6 @@ mod tests {
         Reading {
             now_ms: now,
             front,
-            front_id: 0,
             cpu,
             front_cores: cores,
             input_idle_ms: idle,
@@ -1069,11 +1062,11 @@ mod tests {
         let mut brain = Brain::default();
         let mut now = 0u64;
         for round in 0..4 {
-            run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.2);
-            assert_eq!(brain.level(Situation::Gaming), 0, "round {round}");
+            run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.2);
+            assert_eq!(brain.level(Situation::Creating), 0, "round {round}");
         }
-        let d = feed_at(&mut brain, now, Front::Game, Some(2.0), 0);
-        assert_eq!(d.tuning, Some(game_base()));
+        let d = feed_at(&mut brain, now, Front::Creative, Some(2.0), 0);
+        assert_eq!(d.tuning, Some(dev_base()));
         assert!(!d.reason.contains(BACKOFF));
     }
 
@@ -1082,29 +1075,19 @@ mod tests {
         let mut brain = Brain::default();
         let mut now = 0u64;
         for round in 0..2 {
-            run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-            assert_eq!(brain.level(Situation::Gaming), 0, "round {round}");
-            let d = feed_at(&mut brain, now, Front::Game, Some(2.0), 0);
-            assert_eq!(d.tuning, Some(game_base()));
+            run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+            assert_eq!(brain.level(Situation::Creating), 0, "round {round}");
+            let d = feed_at(&mut brain, now, Front::Creative, Some(2.0), 0);
+            assert_eq!(d.tuning, Some(dev_base()));
         }
-        let _ = feed_at(&mut brain, now, Front::Game, Some(2.0), 0);
+        let _ = feed_at(&mut brain, now, Front::Creative, Some(2.0), 0);
         now += 1_000;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        wake(&mut brain, Front::Game);
-        let d = feed_at(&mut brain, now, Front::Game, Some(2.0), 0);
-        assert_eq!(
-            d.tuning,
-            Some(Tuning {
-                enter_cpu: 65.0,
-                leave_cpu: 50.0,
-                enter_cores: 0.25,
-                leave_cores: 0.10,
-                enter_streak: 3,
-                leave_streak: 4,
-            })
-        );
-        assert!(d.reason.contains("gaming"));
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 1);
+        wake(&mut brain, Front::Creative);
+        let d = feed_at(&mut brain, now, Front::Creative, Some(2.0), 0);
+        assert_eq!(d.tuning, Some(tuned_tuning(2, 1)));
+        assert_eq!(d.reason, TUNED_REASONS[2].backed_off);
         assert!(d.reason.contains(BACKOFF));
     }
 
@@ -1114,65 +1097,55 @@ mod tests {
         let mut brain = Brain::default();
         let mut now = 0u64;
         for _ in 0..4 {
-            run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.6);
-            assert_eq!(brain.level(Situation::Gaming), 0);
+            run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.6);
+            assert_eq!(brain.level(Situation::Creating), 0);
         }
         let mut brain = Brain::default();
         let mut now = 0u64;
         for _ in 0..3 {
-            run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.599_9);
+            run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.599_9);
         }
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        assert_eq!(brain.level(Situation::Creating), 1);
     }
 
     #[test]
     fn helped_once_resets_counter_and_lowers_level() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 0);
         // Helped clears the two not-helped judgements.
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.2);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.2);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 1);
         // One help at level 1 returns to level 0; the counter restarts.
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.2);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        let d = feed_at(&mut brain, now, Front::Game, Some(0.5), 0);
-        assert_eq!(d.tuning, Some(game_base()));
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.2);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        let d = feed_at(&mut brain, now, Front::Creative, Some(0.5), 0);
+        assert_eq!(d.tuning, Some(dev_base()));
         assert!(!d.reason.contains(BACKOFF));
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 1);
     }
 
     #[test]
     fn level_effect_table_by_situation_and_level() {
         let fronts = [
             (
-                Front::Game,
-                Situation::Gaming,
-                60.0f64,
-                0.25,
-                0.10,
-                2u8,
-                4u8,
-                false,
-            ),
-            (
                 Front::Development,
                 Situation::Developing,
-                75.0,
+                75.0f64,
                 0.50,
                 0.20,
-                3,
-                2,
+                3u8,
+                2u8,
                 false,
             ),
             (
@@ -1248,37 +1221,27 @@ mod tests {
     fn level_is_capped_at_four() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 4);
-        assert_eq!(brain.level(Situation::Gaming), 4);
+        raise_to_level(&mut brain, &mut now, Front::Creative, 4);
+        assert_eq!(brain.level(Situation::Creating), 4);
         for _ in 0..6 {
-            run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
+            run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
         }
-        assert_eq!(brain.level(Situation::Gaming), 4);
-        wake(&mut brain, Front::Game);
-        let d = feed_at(&mut brain, now, Front::Game, Some(0.5), 0);
-        assert_eq!(
-            d.tuning,
-            Some(Tuning {
-                enter_cpu: 80.0,
-                leave_cpu: 65.0,
-                enter_cores: 0.25,
-                leave_cores: 0.10,
-                enter_streak: 6,
-                leave_streak: 4,
-            })
-        );
+        assert_eq!(brain.level(Situation::Creating), 4);
+        wake(&mut brain, Front::Creative);
+        let d = feed_at(&mut brain, now, Front::Creative, Some(0.5), 0);
+        assert_eq!(d.tuning, Some(tuned_tuning(2, 4)));
     }
 
     #[test]
     fn levels_are_separate_per_situation() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 2);
-        assert_eq!(brain.level(Situation::Gaming), 2);
+        raise_to_level(&mut brain, &mut now, Front::Creative, 2);
+        assert_eq!(brain.level(Situation::Creating), 2);
         for s in [
             Situation::Unknown,
             Situation::Developing,
-            Situation::Creating,
+            Situation::Gaming,
             Situation::Desktop,
             Situation::Reading,
             Situation::Away,
@@ -1290,10 +1253,10 @@ mod tests {
         now += 1_000;
         raise_to_level(&mut brain, &mut now, Front::Browser, 1);
         assert_eq!(brain.level(Situation::Desktop), 1);
-        assert_eq!(brain.level(Situation::Gaming), 2);
-        let d = feed_at(&mut brain, now, Front::Creative, Some(0.5), 0);
-        assert_eq!(d.tuning, Some(dev_base()));
-        assert_eq!(brain.level(Situation::Creating), 0);
+        assert_eq!(brain.level(Situation::Creating), 2);
+        let d = feed_at(&mut brain, now, Front::Game, Some(0.5), 0);
+        assert_eq!(d.tuning, Some(game_base()));
+        assert_eq!(brain.level(Situation::Gaming), 0);
     }
 
     #[test]
@@ -1303,11 +1266,11 @@ mod tests {
         // Start each intervention after a gap that clears history.
         for round in 0..4 {
             let start = now;
-            feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+            feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
             for k in 1..=8 {
-                feed_at(&mut brain, start + 1_000 * k, Front::Game, Some(2.2), 1);
+                feed_at(&mut brain, start + 1_000 * k, Front::Creative, Some(2.2), 1);
             }
-            assert_eq!(brain.level(Situation::Gaming), 0, "round {round}");
+            assert_eq!(brain.level(Situation::Creating), 0, "round {round}");
             now = start + 20_000;
         }
     }
@@ -1317,31 +1280,31 @@ mod tests {
         // A sample exactly 5 s old at the start counts: baseline 5.0, threshold 5.5.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
-        feed_at(&mut brain, t, Front::Game, Some(5.0), 0);
+        feed_at(&mut brain, t, Front::Creative, Some(5.0), 0);
         let start = t + 5_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(5.5), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(5.5), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
 
         // A sample 5.001 s old at the start does not count: no baseline, no judgement.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
-        feed_at(&mut brain, t, Front::Game, Some(5.0), 0);
-        feed_at(&mut brain, t + 1_000, Front::Game, None, 0);
+        feed_at(&mut brain, t, Front::Creative, Some(5.0), 0);
+        feed_at(&mut brain, t + 1_000, Front::Creative, None, 0);
         let start = t + 5_001;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(5.5), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(5.5), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
     }
 
     #[test]
@@ -1349,52 +1312,52 @@ mod tests {
         // Only the last three count: values 10.0, 2.0, 2.0, 2.0 -> baseline 2.0.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
-        feed_at(&mut brain, t, Front::Game, Some(10.0), 0);
-        feed_at(&mut brain, t + 1_000, Front::Game, Some(2.0), 0);
-        feed_at(&mut brain, t + 2_000, Front::Game, Some(2.0), 0);
-        feed_at(&mut brain, t + 3_000, Front::Game, Some(2.0), 0);
+        feed_at(&mut brain, t, Front::Creative, Some(10.0), 0);
+        feed_at(&mut brain, t + 1_000, Front::Creative, Some(2.0), 0);
+        feed_at(&mut brain, t + 2_000, Front::Creative, Some(2.0), 0);
+        feed_at(&mut brain, t + 3_000, Front::Creative, Some(2.0), 0);
         let start = t + 4_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(2.2), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
 
         // Invalid cores and the start reading itself never enter the baseline.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
-        feed_at(&mut brain, t, Front::Game, None, 0);
-        feed_at(&mut brain, t + 1_000, Front::Game, Some(-1.0), 0);
-        feed_at(&mut brain, t + 2_000, Front::Game, Some(2.0), 0);
-        feed_at(&mut brain, t + 3_000, Front::Game, Some(2.0), 0);
+        feed_at(&mut brain, t, Front::Creative, None, 0);
+        feed_at(&mut brain, t + 1_000, Front::Creative, Some(-1.0), 0);
+        feed_at(&mut brain, t + 2_000, Front::Creative, Some(2.0), 0);
+        feed_at(&mut brain, t + 3_000, Front::Creative, Some(2.0), 0);
         let start = t + 4_000;
-        feed_at(&mut brain, start, Front::Game, Some(50.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(50.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(2.2), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
 
         // Baseline only uses readings from the same situation.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         feed_at(&mut brain, t, Front::Browser, Some(10.0), 0);
-        feed_at(&mut brain, t + 1_000, Front::Game, Some(2.0), 0);
-        feed_at(&mut brain, t + 2_000, Front::Game, Some(2.0), 0);
+        feed_at(&mut brain, t + 1_000, Front::Creative, Some(2.0), 0);
+        feed_at(&mut brain, t + 2_000, Front::Creative, Some(2.0), 0);
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(2.2), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
     }
 
     #[test]
@@ -1402,150 +1365,156 @@ mod tests {
         // Delta 1999 ms is ignored: 2.2, 2.2, 2.2, 2.2 -> helped.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 1_999, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 4_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 6_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 8_000, Front::Game, Some(2.2), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 1_999, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 4_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 6_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 8_000, Front::Creative, Some(2.2), 1);
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
 
         // Delta 2000 ms is included: 0.0, 2.2, 2.2, 2.2, 2.2 -> not helped.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 4_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 6_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 8_000, Front::Game, Some(2.2), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 4_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 6_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 8_000, Front::Creative, Some(2.2), 1);
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 2);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 2);
 
         // Delta 8000 ms is included and triggers the judgement: (2.2 + 2.2 + 0.0) / 3.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 4_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 6_000, Front::Game, Some(f64::NAN), 1);
-        feed_at(&mut brain, start + 8_000, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 4_000, Front::Creative, Some(2.2), 1);
+        feed_at(
+            &mut brain,
+            start + 6_000,
+            Front::Creative,
+            Some(f64::NAN),
+            1,
+        );
+        feed_at(&mut brain, start + 8_000, Front::Creative, Some(0.0), 1);
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 2);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 2);
 
         // First reading at or after 8 s triggers the judgement; it is outside the window
         // when it arrives late (12 s), so its value is not part of the mean.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for offset in [2_000u64, 3_000, 4_000, 6_000, 7_000] {
-            feed_at(&mut brain, start + offset, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + offset, Front::Creative, Some(2.2), 1);
         }
         // 5 s gap (allowed) to 12 s after start.
-        feed_at(&mut brain, start + 12_000, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start + 12_000, Front::Creative, Some(0.0), 1);
         now = start + 13_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
     }
 
     #[test]
     fn result_needs_three_valid_values() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 4_000, Front::Game, Some(-1.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 4_000, Front::Creative, Some(-1.0), 1);
         feed_at(
             &mut brain,
             start + 6_000,
-            Front::Game,
+            Front::Creative,
             Some(f64::INFINITY),
             1,
         );
-        feed_at(&mut brain, start + 8_000, Front::Game, Some(2.2), 1);
+        feed_at(&mut brain, start + 8_000, Front::Creative, Some(2.2), 1);
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
     }
 
     #[test]
     fn lowered_zero_abandons_without_judgement() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 3_000, Front::Game, Some(0.0), 0);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 3_000, Front::Creative, Some(0.0), 0);
         now = start + 4_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
     }
 
     #[test]
     fn lowered_increase_does_not_restart_watch() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for offset in [2_000u64, 4_000, 6_000, 8_000] {
-            feed_at(&mut brain, start + offset, Front::Game, Some(2.2), 2);
+            feed_at(&mut brain, start + offset, Front::Creative, Some(2.2), 2);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 0);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 0);
     }
 
     #[test]
     fn situation_change_abandons_without_judgement() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(2.2), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(2.2), 1);
         feed_at(&mut brain, start + 3_000, Front::Browser, Some(2.2), 1);
         now = start + 4_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
         assert_eq!(brain.level(Situation::Desktop), 0);
     }
 
@@ -1553,62 +1522,58 @@ mod tests {
     fn gap_before_judgement_abandons_without_judgement() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 3_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
-        feed_at(&mut brain, start + 2_000, Front::Game, Some(2.2), 1);
-        feed_at(&mut brain, start + 4_000, Front::Game, Some(2.2), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
+        feed_at(&mut brain, start + 2_000, Front::Creative, Some(2.2), 1);
+        feed_at(&mut brain, start + 4_000, Front::Creative, Some(2.2), 1);
         // 5.5 s gap before the judgement reading.
-        feed_at(&mut brain, start + 9_500, Front::Game, Some(2.2), 1);
+        feed_at(&mut brain, start + 9_500, Front::Creative, Some(2.2), 1);
         now = start + 10_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
     }
 
     #[test]
     fn first_reading_with_lowered_starts_an_intervention() {
         let mut brain = Brain::default();
-        let _ = feed_at(&mut brain, 0, Front::Game, Some(0.4), 2);
+        let _ = feed_at(&mut brain, 0, Front::Creative, Some(0.4), 2);
         for k in 1..=8 {
-            let _ = feed_at(&mut brain, 1_000 * k, Front::Game, Some(0.0), 2);
+            let _ = feed_at(&mut brain, 1_000 * k, Front::Creative, Some(0.0), 2);
         }
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        let _ = feed_at(&mut brain, 9_000, Front::Game, Some(0.4), 0);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        let _ = feed_at(&mut brain, 9_000, Front::Creative, Some(0.4), 0);
         let mut now = 10_000;
         for _ in 0..2 {
-            run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
+            run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
         }
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 1);
     }
 
     #[test]
     fn decay_happens_exactly_at_thirty_minutes() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let judged = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
         assert_eq!(judged, now - 1_000);
-        let before = feed_at(&mut brain, judged + DECAY_MS - 1, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        assert_eq!(
-            before.tuning,
-            Some(Tuning {
-                enter_cpu: 65.0,
-                leave_cpu: 50.0,
-                enter_cores: 0.25,
-                leave_cores: 0.10,
-                enter_streak: 3,
-                leave_streak: 4,
-            })
+        let before = feed_at(
+            &mut brain,
+            judged + DECAY_MS - 1,
+            Front::Creative,
+            Some(0.5),
+            0,
         );
+        assert_eq!(brain.level(Situation::Creating), 1);
+        assert_eq!(before.tuning, Some(tuned_tuning(2, 1)));
         assert!(before.reason.contains(BACKOFF));
-        let at = feed_at(&mut brain, judged + DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        assert_eq!(at.tuning, Some(game_base()));
+        let at = feed_at(&mut brain, judged + DECAY_MS, Front::Creative, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        assert_eq!(at.tuning, Some(dev_base()));
         assert!(!at.reason.contains(BACKOFF));
     }
 
@@ -1631,17 +1596,7 @@ mod tests {
                 "intervals {intervals}"
             );
             if intervals == 1 {
-                assert_eq!(
-                    d.tuning,
-                    Some(Tuning {
-                        enter_cpu: 95.0,
-                        leave_cpu: 80.0,
-                        enter_cores: 0.50,
-                        leave_cores: 0.20,
-                        enter_streak: 6,
-                        leave_streak: 2,
-                    })
-                );
+                assert_eq!(d.tuning, Some(tuned_tuning(3, 3)));
             }
             if intervals == 4 {
                 assert_eq!(d.tuning, Some(desktop_base()));
@@ -1652,70 +1607,84 @@ mod tests {
         // A single large jump applies every full interval at once.
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 4);
-        let d = feed_at(&mut brain, judged + 3 * DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        assert_eq!(
-            d.tuning,
-            Some(Tuning {
-                enter_cpu: 65.0,
-                leave_cpu: 50.0,
-                enter_cores: 0.25,
-                leave_cores: 0.10,
-                enter_streak: 3,
-                leave_streak: 4,
-            })
+        let judged = raise_to_level(&mut brain, &mut now, Front::Creative, 4);
+        let d = feed_at(
+            &mut brain,
+            judged + 3 * DECAY_MS,
+            Front::Creative,
+            Some(0.5),
+            0,
         );
-        let _ = feed_at(&mut brain, judged + 4 * DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        assert_eq!(brain.level(Situation::Creating), 1);
+        assert_eq!(d.tuning, Some(tuned_tuning(2, 1)));
+        let _ = feed_at(
+            &mut brain,
+            judged + 4 * DECAY_MS,
+            Front::Creative,
+            Some(0.5),
+            0,
+        );
+        assert_eq!(brain.level(Situation::Creating), 0);
     }
 
     #[test]
     fn judgement_resets_decay_timer() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let first = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let first = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
         now = first + 20 * 60 * 1_000;
         // Not helped: level stays 1 and the judgement restarts the 30 minute timer.
-        let second = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        let second = run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        assert_eq!(brain.level(Situation::Creating), 1);
         // Old timer would have fired at first + 30 min; new timer has not fired yet.
-        let _ = feed_at(&mut brain, first + DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        let _ = feed_at(&mut brain, second + DECAY_MS - 1, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        let _ = feed_at(&mut brain, second + DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        let _ = feed_at(&mut brain, first + DECAY_MS, Front::Creative, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Creating), 1);
+        let _ = feed_at(
+            &mut brain,
+            second + DECAY_MS - 1,
+            Front::Creative,
+            Some(0.5),
+            0,
+        );
+        assert_eq!(brain.level(Situation::Creating), 1);
+        let _ = feed_at(&mut brain, second + DECAY_MS, Front::Creative, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Creating), 0);
     }
 
     #[test]
     fn unjudged_intervention_does_not_reset_decay_timer() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let judged = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
         // Gap clears history, so the intervention has no baseline and is not judged.
         let start = judged + 10 * 60 * 1_000;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=8 {
-            feed_at(&mut brain, start + 1_000 * k, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + 1_000 * k, Front::Creative, Some(2.2), 1);
         }
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        let _ = feed_at(&mut brain, judged + DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        assert_eq!(brain.level(Situation::Creating), 1);
+        let _ = feed_at(&mut brain, judged + DECAY_MS, Front::Creative, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Creating), 0);
     }
 
     #[test]
     fn decay_advances_all_situations_on_any_decide() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let gaming = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let gaming = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
         let desktop = raise_to_level(&mut brain, &mut now, Front::Browser, 1);
         assert!(desktop > gaming);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        assert_eq!(brain.level(Situation::Creating), 1);
         assert_eq!(brain.level(Situation::Desktop), 1);
-        let d = feed_at(&mut brain, desktop + DECAY_MS, Front::Game, Some(0.5), 0);
-        assert_eq!(d.situation, Situation::Gaming);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        let d = feed_at(
+            &mut brain,
+            desktop + DECAY_MS,
+            Front::Creative,
+            Some(0.5),
+            0,
+        );
+        assert_eq!(d.situation, Situation::Creating);
+        assert_eq!(brain.level(Situation::Creating), 0);
         assert_eq!(brain.level(Situation::Desktop), 0);
     }
 
@@ -1871,21 +1840,11 @@ mod tests {
 
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
-        wake(&mut brain, Front::Game);
-        let d = feed_at(&mut brain, now - 2_000, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        assert_eq!(
-            d.tuning,
-            Some(Tuning {
-                enter_cpu: 65.0,
-                leave_cpu: 50.0,
-                enter_cores: 0.25,
-                leave_cores: 0.10,
-                enter_streak: 3,
-                leave_streak: 4,
-            })
-        );
+        raise_to_one(&mut brain, &mut now, Front::Creative);
+        wake(&mut brain, Front::Creative);
+        let d = feed_at(&mut brain, now - 2_000, Front::Creative, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Creating), 1);
+        assert_eq!(d.tuning, Some(tuned_tuning(2, 1)));
     }
 
     #[test]
@@ -1907,13 +1866,13 @@ mod tests {
 
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
-        wake(&mut brain, Front::Game);
+        let judged = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
+        wake(&mut brain, Front::Creative);
         let last = judged + 1_000;
-        let d = feed_at(&mut brain, last + 5_000, Front::Game, Some(0.5), 0);
-        assert_eq!(d.situation, Situation::Gaming);
-        assert_eq!(brain.level(Situation::Gaming), 1);
-        assert_eq!(d.tuning.unwrap().enter_cpu, 65.0);
+        let d = feed_at(&mut brain, last + 5_000, Front::Creative, Some(0.5), 0);
+        assert_eq!(d.situation, Situation::Creating);
+        assert_eq!(brain.level(Situation::Creating), 1);
+        assert_eq!(d.tuning, Some(tuned_tuning(2, 1)));
         assert!(d.reason.contains(BACKOFF));
     }
 
@@ -1921,79 +1880,79 @@ mod tests {
     fn backwards_time_clears_baseline_history() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 1_500;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(2.2), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
     }
 
     #[test]
     fn gap_clears_baseline_history() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_one(&mut brain, &mut now, Front::Game);
+        raise_to_one(&mut brain, &mut now, Front::Creative);
         let t = now;
         for i in 0..3 {
-            feed_at(&mut brain, t + 1_000 * i, Front::Game, Some(2.0), 0);
+            feed_at(&mut brain, t + 1_000 * i, Front::Creative, Some(2.0), 0);
         }
         let start = t + 7_001;
-        feed_at(&mut brain, start, Front::Game, Some(0.0), 1);
+        feed_at(&mut brain, start, Front::Creative, Some(0.0), 1);
         for k in 1..=4 {
-            feed_at(&mut brain, start + 2_000 * k, Front::Game, Some(2.2), 1);
+            feed_at(&mut brain, start + 2_000 * k, Front::Creative, Some(2.2), 1);
         }
         now = start + 9_000;
-        assert_eq!(outcome(&mut brain, &mut now, Front::Game), 1);
+        assert_eq!(outcome(&mut brain, &mut now, Front::Creative), 1);
     }
 
     #[test]
     fn backwards_time_clears_not_helped_streak() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 0);
         let last = now - 1_000;
         let back = last - 500;
-        let _ = feed_at(&mut brain, back, Front::Game, Some(0.5), 0);
+        let _ = feed_at(&mut brain, back, Front::Creative, Some(0.5), 0);
         now = back + 1_000;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 1);
     }
 
     #[test]
     fn gap_clears_not_helped_streak_but_exactly_five_seconds_does_not() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
         let last = now - 1_000;
         now = last + 6_001;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 1);
 
         let mut brain = Brain::default();
         let mut now = 0u64;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
         let last = now - 1_000;
         now = last + 5_000;
-        run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.199_9);
+        assert_eq!(brain.level(Situation::Creating), 1);
     }
 
     struct Rng(u64);
@@ -2092,7 +2051,6 @@ mod tests {
             let reading = Reading {
                 now_ms: now,
                 front,
-                front_id: 0,
                 cpu,
                 front_cores: cores,
                 input_idle_ms: idle,
@@ -2173,13 +2131,19 @@ mod tests {
     fn not_helping_rests_then_probes_again() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
-        let d = feed_at(&mut brain, judged + 1_000, Front::Game, Some(0.5), 0);
+        let judged = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
+        let d = feed_at(&mut brain, judged + 1_000, Front::Creative, Some(0.5), 0);
         assert_eq!(d.tuning, None);
         assert!(d.reason.contains("full speed"));
-        let d = feed_at(&mut brain, judged + REST_MS - 1, Front::Game, Some(0.5), 0);
+        let d = feed_at(
+            &mut brain,
+            judged + REST_MS - 1,
+            Front::Creative,
+            Some(0.5),
+            0,
+        );
         assert_eq!(d.tuning, None);
-        let d = feed_at(&mut brain, judged + REST_MS, Front::Game, Some(0.5), 0);
+        let d = feed_at(&mut brain, judged + REST_MS, Front::Creative, Some(0.5), 0);
         assert!(d.tuning.is_some());
         assert!(d.reason.contains(BACKOFF));
     }
@@ -2188,13 +2152,13 @@ mod tests {
     fn a_failed_probe_rests_twice_as_long_up_to_sixteen_minutes() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        raise_to_level(&mut brain, &mut now, Front::Creative, 1);
         let mut expected = REST_MS;
         for _ in 0..6 {
             now += REST_MS << MAX_REST_DOUBLINGS;
-            let judged = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
+            let judged = run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
             expected = (expected * 2).min(REST_MS << MAX_REST_DOUBLINGS);
-            assert_eq!(brain.backoff[0].rest_until_ms, judged + expected);
+            assert_eq!(brain.backoff[2].rest_until_ms, judged + expected);
         }
         assert_eq!(REST_MS << MAX_REST_DOUBLINGS, 960_000);
     }
@@ -2203,13 +2167,14 @@ mod tests {
     fn a_probe_that_helps_ends_the_rest_cycle() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        raise_to_level(&mut brain, &mut now, Front::Creative, 1);
+        assert!(brain.resting(Situation::Creating, now));
         now += REST_MS;
-        let judged = run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.2);
-        let d = feed_at(&mut brain, judged + 1_000, Front::Game, Some(2.0), 0);
-        assert_eq!(d.tuning, Some(game_base()));
-        let one = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        let d = feed_at(&mut brain, one + 1_000, Front::Game, Some(0.5), 0);
+        let judged = run_intervention(&mut brain, &mut now, Front::Creative, 2.0, 2.2);
+        let d = feed_at(&mut brain, judged + 1_000, Front::Creative, Some(2.0), 0);
+        assert_eq!(d.tuning, Some(dev_base()));
+        let one = run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        let d = feed_at(&mut brain, one + 1_000, Front::Creative, Some(0.5), 0);
         assert!(d.tuning.is_some(), "one miss after a help is not a rest");
     }
 
@@ -2217,11 +2182,11 @@ mod tests {
     fn rest_is_per_situation() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        raise_to_level(&mut brain, &mut now, Front::Creative, 1);
         let d = feed_at(&mut brain, now, Front::Development, Some(0.5), 0);
         assert_eq!(d.situation, Situation::Developing);
         assert!(d.tuning.is_some());
-        let d = feed_at(&mut brain, now + 1_000, Front::Game, Some(0.5), 0);
+        let d = feed_at(&mut brain, now + 1_000, Front::Creative, Some(0.5), 0);
         assert_eq!(d.tuning, None);
     }
 
@@ -2229,22 +2194,24 @@ mod tests {
     fn rest_survives_a_gap_and_backwards_time() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
-        let d = feed_at(&mut brain, judged + 60_000, Front::Game, Some(0.5), 0);
+        let judged = raise_to_level(&mut brain, &mut now, Front::Creative, 1);
+        let d = feed_at(&mut brain, judged + 60_000, Front::Creative, Some(0.5), 0);
         assert_eq!(d.tuning, None);
-        let d = feed_at(&mut brain, judged + 30_000, Front::Game, Some(0.5), 0);
+        let d = feed_at(&mut brain, judged + 30_000, Front::Creative, Some(0.5), 0);
         assert_eq!(d.tuning, None);
     }
 
     #[test]
-    fn a_new_game_starts_without_the_last_games_rest() {
+    fn a_game_is_not_judged_by_its_cores() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 1);
-        let mut other = at(now, Front::Game, Some(50.0), Some(0.5), Some(1_000), 0);
-        other.front_id = 7;
-        assert!(brain.decide(&other).tuning.is_some());
-        assert_eq!(brain.level(Situation::Gaming), 1);
+        for _ in 0..9 {
+            run_intervention(&mut brain, &mut now, Front::Game, 2.0, 0.5);
+        }
+        assert_eq!(brain.level(Situation::Gaming), 0);
+        assert!(!brain.resting(Situation::Gaming, now));
+        let d = feed_at(&mut brain, now, Front::Game, Some(2.0), 0);
+        assert_eq!(d.tuning, Some(game_base()));
     }
 
     #[test]
@@ -2252,10 +2219,10 @@ mod tests {
         let mut brain = Brain::default();
         let mut now = 0u64;
         for _ in 0..6 {
-            run_intervention(&mut brain, &mut now, Front::Game, 0.249, 0.0);
+            run_intervention(&mut brain, &mut now, Front::Creative, 0.249, 0.0);
         }
-        assert_eq!(brain.level(Situation::Gaming), 0);
-        let d = feed_at(&mut brain, now, Front::Game, Some(0.249), 0);
+        assert_eq!(brain.level(Situation::Creating), 0);
+        let d = feed_at(&mut brain, now, Front::Creative, Some(0.249), 0);
         assert!(d.tuning.is_some());
     }
 
@@ -2263,13 +2230,14 @@ mod tests {
     fn rest_memory_is_forgiven_when_the_level_decays() {
         let mut brain = Brain::default();
         let mut now = 0u64;
-        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        raise_to_level(&mut brain, &mut now, Front::Creative, 1);
+        assert!(brain.resting(Situation::Creating, now));
         now += DECAY_MS + REST_MS;
-        let d = feed_at(&mut brain, now, Front::Game, Some(0.5), 0);
-        assert_eq!(brain.level(Situation::Gaming), 0);
+        let d = feed_at(&mut brain, now, Front::Creative, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Creating), 0);
         assert!(d.tuning.is_some());
-        let one = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
-        let d = feed_at(&mut brain, one + 1_000, Front::Game, Some(0.5), 0);
+        let one = run_intervention(&mut brain, &mut now, Front::Creative, 0.5, 0.0);
+        let d = feed_at(&mut brain, one + 1_000, Front::Creative, Some(0.5), 0);
         assert!(
             d.tuning.is_some(),
             "one miss after forgiveness is not a rest"

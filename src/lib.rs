@@ -2,6 +2,7 @@ pub mod activity;
 pub mod advisor;
 pub mod brain;
 pub mod coordination;
+pub mod cores;
 pub mod counters;
 pub mod daily;
 pub mod files;

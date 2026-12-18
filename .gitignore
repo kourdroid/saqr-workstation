@@ -15,4 +15,5 @@ storage-auto.txt
 storage-report.txt
 storage-receipts.csv
 saqr-lowered.txt
+saqr-suggestions.txt
 tests/e2e/*.pdb

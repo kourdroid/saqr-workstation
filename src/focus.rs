@@ -74,6 +74,14 @@ pub fn decide(active: bool, eligible: bool, due: bool, pending: bool) -> Action 
         _ => Action::Keep,
     }
 }
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A new front window can turn fullscreen without a focus event, so it is checked every second
+/// for a short while.
+pub fn settling(changed_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    changed_at.is_some_and(|at| now.saturating_duration_since(at) < SETTLE)
+}
+
 pub fn interval(live: bool, active: bool, pending: bool) -> u32 {
     if !active && pending {
         1000
@@ -108,5 +116,17 @@ mod tests {
         assert_eq!(interval(true, false, true), 1000);
         assert_eq!(interval(true, true, true), 1000);
         assert_eq!(interval(true, false, false), 15000);
+    }
+    #[test]
+    fn a_new_front_window_is_checked_every_second_for_ten_seconds() {
+        let t = std::time::Instant::now();
+        assert!(!settling(None, t));
+        assert!(settling(Some(t), t));
+        assert!(settling(
+            Some(t),
+            t + SETTLE - std::time::Duration::from_millis(1)
+        ));
+        assert!(!settling(Some(t), t + SETTLE));
+        assert_eq!(interval(true, false, settling(Some(t), t)), 1000);
     }
 }
