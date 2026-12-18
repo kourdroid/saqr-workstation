@@ -438,6 +438,7 @@ impl App {
         let decision = self.brain.decide(&Reading {
             now_ms: self.started.elapsed().as_millis() as u64,
             front,
+            front_id: pid,
             cpu,
             front_cores: if seen { self.scene.cores(pid) } else { None },
             input_idle_ms: health::input_idle_ms(),

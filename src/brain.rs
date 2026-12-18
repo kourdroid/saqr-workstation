@@ -28,6 +28,7 @@ pub enum Situation {
 pub struct Reading {
     pub now_ms: u64,
     pub front: Front,
+    pub front_id: u32,
     pub cpu: Option<f64>,
     pub front_cores: Option<f64>,
     pub input_idle_ms: Option<u64>,
@@ -62,10 +63,13 @@ const RESULT_MIN_SAMPLES: u64 = 3;
 const DECAY_MS: u64 = 30 * 60 * 1_000;
 const MAX_LEVEL: u8 = 4;
 const NOT_HELPED_LIMIT: u8 = 3;
+const REST_MS: u64 = 120_000;
+const MAX_REST_DOUBLINGS: u8 = 3;
 const CPU_CEILING: f64 = 95.0;
 const LEAVE_CPU_GAP: f64 = 15.0;
 const LEVEL_CPU_STEP: f64 = 5.0;
 const MIN_HELP_GAIN: f64 = 0.10;
+const MIN_JUDGED_CORES: f64 = 0.25;
 const HELP_GAIN_FRACTION: f64 = 0.10;
 const HIST_LEN: usize = 3;
 const SLOTS: usize = 4;
@@ -110,6 +114,7 @@ struct Reasons {
     backed_off: &'static str,
     missing: &'static str,
     missing_backed_off: &'static str,
+    resting: &'static str,
 }
 
 const TUNED_REASONS: [Reasons; SLOTS] = [
@@ -118,24 +123,28 @@ const TUNED_REASONS: [Reasons; SLOTS] = [
         backed_off: "You're gaming. Slowing background work hasn't helped here lately, so I'm waiting longer.",
         missing: "You're gaming, but a reading is missing, so I'm holding off for now.",
         missing_backed_off: "You're gaming, but a reading is missing. Slowing background work hasn't helped here lately, so I'm waiting longer.",
+        resting: "You're gaming. Slowing background work didn't help, so it runs at full speed for now.",
     },
     Reasons {
         normal: "You're developing. I'll step in when background work gets in your way.",
         backed_off: "You're developing. Slowing background work hasn't helped here lately, so I'm waiting longer.",
         missing: "You're developing, but a reading is missing, so I'm holding off for now.",
         missing_backed_off: "You're developing, but a reading is missing. Slowing background work hasn't helped here lately, so I'm waiting longer.",
+        resting: "You're developing. Slowing background work didn't help, so it runs at full speed for now.",
     },
     Reasons {
         normal: "You're creating. I'll step in when background work gets in your way.",
         backed_off: "You're creating. Slowing background work hasn't helped here lately, so I'm waiting longer.",
         missing: "You're creating, but a reading is missing, so I'm holding off for now.",
         missing_backed_off: "You're creating, but a reading is missing. Slowing background work hasn't helped here lately, so I'm waiting longer.",
+        resting: "You're creating. Slowing background work didn't help, so it runs at full speed for now.",
     },
     Reasons {
         normal: "You're using your desktop. I'll only step in if things get really busy.",
         backed_off: "You're on your desktop. Slowing background work hasn't helped here lately, so I'm waiting longer.",
         missing: "You're on your desktop, but a reading is missing, so I'm holding off for now.",
         missing_backed_off: "You're on your desktop, but a reading is missing. Slowing background work hasn't helped here lately, so I'm waiting longer.",
+        resting: "You're on your desktop. Slowing background work didn't help, so it runs at full speed for now.",
     },
 ];
 
@@ -152,9 +161,29 @@ struct Backoff {
     mark_ms: u64,
     hist: [Sample; HIST_LEN],
     hist_len: u8,
+    rest_until_ms: u64,
+    rests: u8,
+    probing: bool,
+    owner: u32,
 }
 
 impl Backoff {
+    fn resting(&self, now: u64) -> bool {
+        now < self.rest_until_ms
+    }
+
+    fn rest(&mut self, now: u64) {
+        self.rest_until_ms = now.saturating_add(REST_MS << self.rests.min(MAX_REST_DOUBLINGS));
+        self.rests = self.rests.saturating_add(1);
+        self.probing = true;
+    }
+
+    fn settle(&mut self) {
+        self.rest_until_ms = 0;
+        self.rests = 0;
+        self.probing = false;
+    }
+
     fn decay(&mut self, now: u64) {
         if now < self.mark_ms {
             self.mark_ms = now;
@@ -166,6 +195,10 @@ impl Backoff {
         }
         if self.level == 0 && now - self.mark_ms >= DECAY_MS {
             self.mark_ms = now;
+        }
+        if self.level == 0 && !self.resting(now) {
+            self.rests = 0;
+            self.probing = false;
         }
     }
 
@@ -248,6 +281,13 @@ impl Brain {
         self.last_now_ms = Some(now);
 
         let situation = self.classify(r.front, r.input_idle_ms, cores, now);
+        if situation == Situation::Gaming {
+            let game = &mut self.backoff[0];
+            if game.owner != r.front_id {
+                game.owner = r.front_id;
+                game.settle();
+            }
+        }
 
         for slot in &mut self.backoff {
             slot.decay(now);
@@ -260,8 +300,9 @@ impl Brain {
         }
 
         let slot = tuned_index(situation);
+        let resting = slot.is_some_and(|slot| self.backoff[slot].resting(now));
         let tuning = match (slot, cpu) {
-            (Some(slot), Some(_)) => Some(tuned_tuning(slot, self.backoff[slot].level)),
+            (Some(slot), Some(_)) if !resting => Some(tuned_tuning(slot, self.backoff[slot].level)),
             _ => None,
         };
         let backed_off = slot.is_some_and(|slot| self.backoff[slot].level > 0);
@@ -269,12 +310,19 @@ impl Brain {
         Decision {
             situation,
             tuning,
-            reason: reason_for(situation, backed_off, missing),
+            reason: match slot {
+                Some(slot) if resting => TUNED_REASONS[slot].resting,
+                _ => reason_for(situation, backed_off, missing),
+            },
         }
     }
 
     pub fn level(&self, s: Situation) -> u8 {
         tuned_index(s).map_or(0, |slot| self.backoff[slot].level)
+    }
+
+    pub fn resting(&self, s: Situation, now_ms: u64) -> bool {
+        tuned_index(s).is_some_and(|slot| self.backoff[slot].resting(now_ms))
     }
 
     fn classify(
@@ -375,7 +423,7 @@ impl Brain {
         let Some(baseline) = watch.baseline else {
             return;
         };
-        if watch.result_count < RESULT_MIN_SAMPLES {
+        if watch.result_count < RESULT_MIN_SAMPLES || baseline < MIN_JUDGED_CORES {
             return;
         }
         let slot = &mut self.backoff[watch.slot];
@@ -384,11 +432,16 @@ impl Brain {
         if watch.result_mean >= threshold {
             slot.fails = 0;
             slot.level = slot.level.saturating_sub(1);
+            slot.settle();
         } else {
             slot.fails += 1;
-            if slot.fails >= NOT_HELPED_LIMIT {
+            let limit = slot.fails >= NOT_HELPED_LIMIT;
+            if limit {
                 slot.fails = 0;
                 slot.level = (slot.level + 1).min(MAX_LEVEL);
+            }
+            if limit || slot.probing {
+                slot.rest(now);
             }
         }
     }
@@ -509,6 +562,7 @@ mod tests {
         Reading {
             now_ms: now,
             front,
+            front_id: 0,
             cpu,
             front_cores: cores,
             input_idle_ms: idle,
@@ -575,13 +629,19 @@ mod tests {
         last_judgement
     }
 
+    fn wake(brain: &mut Brain, front: Front) {
+        let slot = tuned_index(situation_of(front)).unwrap();
+        brain.backoff[slot].rest_until_ms = 0;
+    }
+
     fn raise_to_one(brain: &mut Brain, now: &mut u64, front: Front) {
         raise_to_level(brain, now, front, 1);
         assert_eq!(brain.level(situation_of(front)), 1);
     }
 
     // At level 1, two clear not-helped rounds separate the outcome of a custom intervention:
-    // helped -> 0, not judged -> 1, not helped -> 2.
+    // helped -> 0, not judged -> 1, not helped -> 2. The rounds also start rests, which only
+    // withhold tuning and do not change the level.
     fn outcome(brain: &mut Brain, now: &mut u64, front: Front) -> u8 {
         for _ in 0..2 {
             run_intervention(brain, now, front, 0.5, 0.0);
@@ -1031,6 +1091,7 @@ mod tests {
         now += 1_000;
         run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.199_9);
         assert_eq!(brain.level(Situation::Gaming), 1);
+        wake(&mut brain, Front::Game);
         let d = feed_at(&mut brain, now, Front::Game, Some(2.0), 0);
         assert_eq!(
             d.tuning,
@@ -1156,6 +1217,7 @@ mod tests {
                         target,
                         "front {front:?} level {target}"
                     );
+                    wake(&mut brain, front);
                 }
                 let d = feed_at(&mut brain, now, front, Some(0.5), 0);
                 assert_eq!(d.situation, situation);
@@ -1192,6 +1254,7 @@ mod tests {
             run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
         }
         assert_eq!(brain.level(Situation::Gaming), 4);
+        wake(&mut brain, Front::Game);
         let d = feed_at(&mut brain, now, Front::Game, Some(0.5), 0);
         assert_eq!(
             d.tuning,
@@ -1809,6 +1872,7 @@ mod tests {
         let mut brain = Brain::default();
         let mut now = 0u64;
         raise_to_one(&mut brain, &mut now, Front::Game);
+        wake(&mut brain, Front::Game);
         let d = feed_at(&mut brain, now - 2_000, Front::Game, Some(0.5), 0);
         assert_eq!(brain.level(Situation::Gaming), 1);
         assert_eq!(
@@ -1844,6 +1908,7 @@ mod tests {
         let mut brain = Brain::default();
         let mut now = 0u64;
         let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        wake(&mut brain, Front::Game);
         let last = judged + 1_000;
         let d = feed_at(&mut brain, last + 5_000, Front::Game, Some(0.5), 0);
         assert_eq!(d.situation, Situation::Gaming);
@@ -2027,12 +2092,14 @@ mod tests {
             let reading = Reading {
                 now_ms: now,
                 front,
+                front_id: 0,
                 cpu,
                 front_cores: cores,
                 input_idle_ms: idle,
                 lowered,
             };
             let decision = brain.decide(&reading);
+            let resting = brain.resting(situation_of(front), reading.now_ms);
             let cpu_valid = cpu.is_some_and(|c| c.is_finite() && (0.0..=100.0).contains(&c));
             let tuned = matches!(
                 decision.situation,
@@ -2043,7 +2110,7 @@ mod tests {
             );
             assert_eq!(
                 decision.tuning.is_some(),
-                tuned && cpu_valid,
+                tuned && cpu_valid && !(resting && decision.situation == situation_of(front)),
                 "reading {reading:?} decision {decision:?}"
             );
             if let Some(t) = decision.tuning {
@@ -2064,7 +2131,7 @@ mod tests {
             }
             if front == Front::Game {
                 assert_eq!(decision.situation, Situation::Gaming);
-                if cpu_valid {
+                if cpu_valid && !resting {
                     assert!(
                         decision.tuning.is_some(),
                         "gaming without tuning: {reading:?}"
@@ -2099,6 +2166,113 @@ mod tests {
         let elapsed = start.elapsed();
         println!(
             "1,000,000 decisions in {elapsed:?} ({tuned_seen} with tuning, {none_seen} without)"
+        );
+    }
+
+    #[test]
+    fn not_helping_rests_then_probes_again() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let d = feed_at(&mut brain, judged + 1_000, Front::Game, Some(0.5), 0);
+        assert_eq!(d.tuning, None);
+        assert!(d.reason.contains("full speed"));
+        let d = feed_at(&mut brain, judged + REST_MS - 1, Front::Game, Some(0.5), 0);
+        assert_eq!(d.tuning, None);
+        let d = feed_at(&mut brain, judged + REST_MS, Front::Game, Some(0.5), 0);
+        assert!(d.tuning.is_some());
+        assert!(d.reason.contains(BACKOFF));
+    }
+
+    #[test]
+    fn a_failed_probe_rests_twice_as_long_up_to_sixteen_minutes() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let mut expected = REST_MS;
+        for _ in 0..6 {
+            now += REST_MS << MAX_REST_DOUBLINGS;
+            let judged = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
+            expected = (expected * 2).min(REST_MS << MAX_REST_DOUBLINGS);
+            assert_eq!(brain.backoff[0].rest_until_ms, judged + expected);
+        }
+        assert_eq!(REST_MS << MAX_REST_DOUBLINGS, 960_000);
+    }
+
+    #[test]
+    fn a_probe_that_helps_ends_the_rest_cycle() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        now += REST_MS;
+        let judged = run_intervention(&mut brain, &mut now, Front::Game, 2.0, 2.2);
+        let d = feed_at(&mut brain, judged + 1_000, Front::Game, Some(2.0), 0);
+        assert_eq!(d.tuning, Some(game_base()));
+        let one = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
+        let d = feed_at(&mut brain, one + 1_000, Front::Game, Some(0.5), 0);
+        assert!(d.tuning.is_some(), "one miss after a help is not a rest");
+    }
+
+    #[test]
+    fn rest_is_per_situation() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let d = feed_at(&mut brain, now, Front::Development, Some(0.5), 0);
+        assert_eq!(d.situation, Situation::Developing);
+        assert!(d.tuning.is_some());
+        let d = feed_at(&mut brain, now + 1_000, Front::Game, Some(0.5), 0);
+        assert_eq!(d.tuning, None);
+    }
+
+    #[test]
+    fn rest_survives_a_gap_and_backwards_time() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        let judged = raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let d = feed_at(&mut brain, judged + 60_000, Front::Game, Some(0.5), 0);
+        assert_eq!(d.tuning, None);
+        let d = feed_at(&mut brain, judged + 30_000, Front::Game, Some(0.5), 0);
+        assert_eq!(d.tuning, None);
+    }
+
+    #[test]
+    fn a_new_game_starts_without_the_last_games_rest() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        let mut other = at(now, Front::Game, Some(50.0), Some(0.5), Some(1_000), 0);
+        other.front_id = 7;
+        assert!(brain.decide(&other).tuning.is_some());
+        assert_eq!(brain.level(Situation::Gaming), 1);
+    }
+
+    #[test]
+    fn an_idle_front_app_is_not_judged() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        for _ in 0..6 {
+            run_intervention(&mut brain, &mut now, Front::Game, 0.249, 0.0);
+        }
+        assert_eq!(brain.level(Situation::Gaming), 0);
+        let d = feed_at(&mut brain, now, Front::Game, Some(0.249), 0);
+        assert!(d.tuning.is_some());
+    }
+
+    #[test]
+    fn rest_memory_is_forgiven_when_the_level_decays() {
+        let mut brain = Brain::default();
+        let mut now = 0u64;
+        raise_to_level(&mut brain, &mut now, Front::Game, 1);
+        now += DECAY_MS + REST_MS;
+        let d = feed_at(&mut brain, now, Front::Game, Some(0.5), 0);
+        assert_eq!(brain.level(Situation::Gaming), 0);
+        assert!(d.tuning.is_some());
+        let one = run_intervention(&mut brain, &mut now, Front::Game, 0.5, 0.0);
+        let d = feed_at(&mut brain, one + 1_000, Front::Game, Some(0.5), 0);
+        assert!(
+            d.tuning.is_some(),
+            "one miss after forgiveness is not a rest"
         );
     }
 }

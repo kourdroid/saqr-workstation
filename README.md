@@ -1,4 +1,4 @@
-﻿# SAQR 0.37.1 | Windows workstation controller
+﻿# SAQR 0.37.2 | Windows workstation controller
 
 Native Rust tray app for this laptop. The C++ reference WorkstationController.exe shares its single-instance lock. Run SAQR.exe as your usual Windows user. It starts in Auto. A per-user Startup shortcut launches the controller on this PC. A second copy in the same login session exits.
 
