@@ -641,16 +641,16 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    const CODE: &str = r"C:\Users\Mehdi\AppData\Local\Programs\Microsoft VS Code\Code.exe";
+    const CODE: &str = r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe";
     const PWSH: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
     const CMD: &str = r"C:\Windows\System32\cmd.exe";
     const NODE: &str = r"C:\Program Files\nodejs\node.exe";
-    const CODEX: &str = r"C:\Users\Mehdi\AppData\Local\Programs\codex\codex.exe";
+    const CODEX: &str = r"C:\Users\user\AppData\Local\Programs\codex\codex.exe";
     const CRASHPAD: &str = r"C:\Program Files\Microsoft VS Code\bin\crashpad_handler.exe";
     const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
     const STEAM: &str = r"C:\Program Files (x86)\Steam\steam.exe";
     const STEAM_HELPER: &str = r"C:\Program Files (x86)\Steam\bin\steamwebhelper.exe";
-    const GAME: &str = r"D:\Games\Wuthering Waves\Client-Win64-Shipping.exe";
+    const GAME: &str = r"C:\Games\Example\Client-Win64-Shipping.exe";
     const OVERLAY: &str = r"C:\Program Files\NVIDIA Corporation\NVIDIA app\overlay\NvOverlay.exe";
     const CARGO: &str = r"C:\Tools\build\cargo.exe";
 

@@ -651,7 +651,7 @@ fn main() -> std::process::ExitCode {
     };
     unsafe {
         // Share the singleton with the C++ reference so both cannot change priorities.
-        let raw = CreateMutexW(null_mut(), 0, w!("Local\\MehdiWorkstationController_v1"));
+        let raw = CreateMutexW(null_mut(), 0, w!("Local\\SAQR.WorkstationController.v1"));
         if raw.is_null() {
             return 1.into();
         }

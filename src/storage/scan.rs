@@ -10,7 +10,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::SystemTime,
 };
-use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::{
+    Globalization::{CSTR_EQUAL, CompareStringOrdinal},
+    Storage::FileSystem::*,
+};
 
 const UNSAFE: u32 = FILE_ATTRIBUTE_REPARSE_POINT
     | FILE_ATTRIBUTE_OFFLINE
@@ -74,9 +77,49 @@ fn old(m: &fs::Metadata, now: SystemTime) -> bool {
                 .is_some_and(|age| age.as_secs() >= OLD)
         })
 }
+// Absolute long form of the literal path. Junctions and symlinks keep their own
+// names, so a redirected path still differs from the handle's final path.
+fn literal(path: &Path) -> Option<Vec<u16>> {
+    let raw: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut full = [0u16; 1024];
+    let n = unsafe {
+        GetFullPathNameW(
+            raw.as_ptr(),
+            full.len() as u32,
+            full.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
+    if n == 0 || n >= full.len() {
+        return None;
+    }
+    let mut long = [0u16; 1024];
+    let m =
+        unsafe { GetLongPathNameW(full.as_ptr(), long.as_mut_ptr(), long.len() as u32) } as usize;
+    if m == 0 || m >= long.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(m + 4);
+    if !(m >= 4 && long[..4] == ['\\' as u16, '\\' as u16, '?' as u16, '\\' as u16]) {
+        out.extend(r"\\?\".encode_utf16());
+    }
+    out.extend_from_slice(&long[..m]);
+    Some(out)
+}
+fn same_path(a: &[u16], b: &[u16]) -> bool {
+    a.len() == b.len()
+        && a.len() <= i32::MAX as usize
+        && unsafe {
+            CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1)
+                == CSTR_EQUAL
+        }
+}
 // Keep the very same exclusive handle for validation and removal. Even a swapped
 // parent junction must resolve to exactly the expected DOS path.
 fn remove(path: &Path, expected: &fs::Metadata, now: SystemTime, stop: &AtomicBool) -> bool {
+    let Some(target) = literal(path) else {
+        return false;
+    };
     let Ok(f) = fs::OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
         .share_mode(0)
@@ -96,7 +139,6 @@ fn remove(path: &Path, expected: &fs::Metadata, now: SystemTime, stop: &AtomicBo
     let handle = f.as_raw_handle();
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     let mut actual = [0u16; 1024];
-    let want = r"\\?\".encode_utf16().chain(path.as_os_str().encode_wide());
     unsafe {
         let n = GetFinalPathNameByHandleW(
             handle,
@@ -106,7 +148,7 @@ fn remove(path: &Path, expected: &fs::Metadata, now: SystemTime, stop: &AtomicBo
         ) as usize;
         if n == 0
             || n >= actual.len()
-            || !want.eq(actual[..n].iter().copied())
+            || !same_path(&target, &actual[..n])
             || GetFileInformationByHandle(handle, &mut info) == 0
             || info.nNumberOfLinks != 1
             || stop.load(Ordering::Acquire)

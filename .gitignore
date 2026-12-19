@@ -7,7 +7,7 @@ bench/
 *.log
 *.tmp
 __pycache__/
-# Runtime state written by the controller on this laptop.
+# Runtime state written by the controller on the reference machine.
 captures/
 saqr-daily.csv
 saqr-sessions.csv

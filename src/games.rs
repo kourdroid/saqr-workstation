@@ -1048,7 +1048,8 @@ mod tests {
 
     #[test]
     fn detects_unreal_shipping_binaries() {
-        let passing = "D:\\Games\\Wuthering Waves\\Wuthering Waves Game\\Client\\Binaries\\Win64\\Client-Win64-Shipping.exe";
+        let passing =
+            "C:\\Games\\Example\\Example Game\\Binaries\\Win64\\Client-Win64-Shipping.exe";
         assert_eq!(
             judge(passing, false, &Libraries::default(), &no_files),
             Some(Why::Engine("Unreal"))

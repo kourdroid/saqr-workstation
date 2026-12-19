@@ -1,187 +1,219 @@
-﻿# SAQR 0.37.2 | Windows workstation controller
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="SAQR — Workstation controller for Windows" width="100%">
+</p>
 
-Native Rust tray app for this laptop. The C++ reference WorkstationController.exe shares its single-instance lock. Run SAQR.exe as your usual Windows user. It starts in Auto. A per-user Startup shortcut launches the controller on this PC. A second copy in the same login session exits.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4.svg" alt="Platform: Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/Rust-stable%20%C2%B7%20edition%202024-dea584.svg" alt="Rust stable, edition 2024">
+  <img src="https://img.shields.io/badge/version-0.37.2%20preview-f0bb68.svg" alt="Version 0.37.2 preview">
+  <img src="https://img.shields.io/badge/telemetry-none-43d8a4.svg" alt="No telemetry">
+</p>
 
-[Workstation V1.0 and the larger SAQR plan](SAQR-PLAN.md) describes proposed work, success criteria and what is still unverified.
+**SAQR is an open-source Windows workstation controller written in Rust.** It keeps approved background work from stealing frame time while you game, lowers background interference on a busy CPU, warns before memory or disk space runs out, and shows you exactly what it changed and why.
 
-## Storage
+No telemetry. No network calls. No language model. No overlays, injection, drivers or administrator rights.
 
-Open **Studio > Storage** or select **Review storage** on Overview. The controller watches the fixed local drives C: and D: even with Studio closed. It checks free space once a minute, or about twice a minute if either falls below 30 GiB. The rolling 30 minute window resets on missed samples over two minutes apart. A loss of 2 GiB raises the warning level. Three consecutive intervals losing at least 64 MiB per minute can project crossing 10 GiB within an hour using the slowest decline. Estimates assume the same pace continues. Rapid loss and low space are separate reasons to check. The projection never authorizes deletion.
+> **Status: early public preview (v0.37.2).** SAQR is a working Windows 10/11 x64 application with a tray controller, an optional Studio dashboard and a Lab diagnostic tool. It is under active development; [the roadmap](#roadmap) lists what is still missing. Read [Measured results](#measured-results) — including what did **not** work.
 
-**Scan now** compares selected locations against the previous complete scan. The helper runs in the background at startup, roughly hourly below the reserve and every six hours otherwise. Low space and rapid loss can trigger an earlier review. Checks pause during a configured game, manual Gaming, Lab recordings and controller pause. Automatic scans yield to high CPU usage. The walk has a 60 second budget and 400,000 entry limit. Each location keeps its own last complete measurement, and an interrupted scan never overwrites one. The next scan starts with the locations tried least recently, so a slow folder cannot starve the rest. Growth is shown only between two complete measurements of the same location. Only aggregate measurements and the last cleanup result go into storage-report.txt beside SAQR. No file list is kept. Use **saqr-studio.exe --storage-report** for the local numeric feed.
+---
 
-The sizes are logical bytes. The biggest increase is a clue about where to look, not proof of which process wrote data. Docker’s virtual disk is attributed to its resolved drive. Code indexes, NVIDIA installer staging, history databases, Docker and SAQR recordings are monitored only. SAQR does not empty the Recycle Bin, prune containers, remove game shaders or clean arbitrary project or temporary directories.
+## Why SAQR is different
 
-**Automatic cleanup starts off.** Studio remembers opt-in in storage-auto.txt. If enabled, C: must have less than 10 GiB available, at least 64 MiB in candidates, two minutes without input, CPU below 75% and at least a day since the last cleanup. All four caches must have a complete measurement from the last 24 hours, or the last 10 minutes for manual cleanup. Every cleanup leaves a receipt in storage-receipts.csv, shown under Cleanup receipts in Studio. It records what was removed, whether it stopped early, and how much came back about a day later. The newest 64 are kept. The four recognized caches are Node compile output, Jest transform and index files, Go build cache entries and versioned Expo Go APK downloads. Both file creation and modification must be at least 14 days old. Removing cache files is permanent and can cause future rebuilds or downloads. Each pass is limited to 4,096 files and 1 GiB. Each file must pass exclusive handle, path, metadata and hard link checks. The last cleanup reports removed file sizes separately from the observed free space change. Other apps can write during the same interval. No automatic deletion on D: is implemented.
+Most "game booster" tools either kill background apps, disable Windows services, or apply undocumented tweaks and leave you guessing. SAQR does none of that. Its approach is narrower and fully reversible:
 
-**Check for 5s** compares two process snapshots. SAQR also requests this check after rapid space loss or a short forecast, at most once per 15 minutes automatically. The top five names combine matching processes by executable name. Windows counts more than disk traffic in process writes. Use the separate physical disk rate and drive space changes for context. Short-lived and inaccessible processes can be missing. The controller keeps the results in memory. Use **saqr-studio.exe --storage-insights** for a local status summary.
+- **Efficiency cores instead of guesswork.** On hybrid CPUs, while a game is running, approved background *threads* are moved to the efficiency cores so the game keeps the performance cores. In our tests this mattered: simply lowering background priority made frame pacing *worse*, while placing those threads on efficiency cores nearly halved the test game's frame compute time.
+- **Approval, not ambush.** SAQR only slows workloads whose exact executable paths you allow. A new background program that keeps using CPU while the machine is busy gets **one question** on Home. Games are never suggested, never approved and never slowed.
+- **Reversible by design.** Every adjusted thread is recorded before anything changes. SAQR restores threads when the game leaves focus, when it exits, when you pause — and after a crash or forced kill on the next start. Nothing is written to the registry or to CPU, power or fan settings.
+- **Honest measurements.** The project publishes negative results, separates synthetic benchmarks from real games, and labels unverified claims as unverified. See [What did not work](#what-did-not-work).
+- **Quiet by default.** No telemetry leaves the machine, no network calls are made, no LLM or overlay is involved. Runtime state is plain local CSV/TXT files you can inspect or delete.
 
-**Review folders** inspects selected temporary build folders, npm _npx and uv builds-v0 on demand. It also checks this laptop's D:\DevCache\npm\_npx and _cacache plus D:\Projects\WorkstationController\target\debug using metadata only. The review reserves time and entries for later folders, reports partial totals and hides unmeasured zeroes when a budget is exhausted. These locations never feed the automatic cleanup list. Clearing download caches can require network access later. Clean SAQR debug builds only after development has stopped. Totals are logical file sizes. Shared files may cost less physical space. It skips linked directories and limits the walk to 300,000 entries and about 15 seconds. A folder with no recent changes can still be in use. Selected build files of matching name and size are compared against a first example with a 128 MiB read budget. This check cannot find every duplicate. Neither check deletes files.
+## Measured results
 
-**When SAQR waits**. Gaming, Lab recording, pause, critical memory pressure and active memory checks hold storage jobs. Automatic folder work also waits when CPU usage reaches 75%, SAQR is managing priorities, memory is tight or readings are missing. Routine automatic memory reviews yield to storage jobs, games, recording and busy CPU. Severe memory pressure (under 2 GiB available or at least 95% committed) takes priority. Lightweight free space readings continue.
+These are the numbers from the shipped v0.37.2 benchmark ([docs/V037.md](docs/V037.md)). Read the caveats before quoting them.
 
-See [0.37 changes and measurements](docs/V037.md), [0.36 audit and verification](docs/V036.md), [0.35 verification](bench/V035.md) and [0.31 verification](bench/V031.md).
+**Setup.** A synthetic heavy test game (12 ms of work per 16.7 ms frame — not a commercial title), against background worker jobs on a hybrid CPU laptop (Intel Core i5-12450H, 4 P-cores + 4 E-cores, 32 GB RAM, NVIDIA RTX 3050 Laptop GPU). 5 alternating SAQR-off / SAQR-on pairs per load, machine otherwise idle.
 
-## Game performance
+| Background jobs | Average FPS off → on | 1% low off → on | Missed frames off → on | Game compute per frame off → on | Background work done with SAQR on |
+| --- | --- | --- | --- | --- | --- |
+| 8 | 59.80 → **60.00** | 39.66 → **58.19** | 2.9% → **0%** | 11.85 → **5.57 ms** | 41% less |
+| 12 | 53.20 → **60.00** | 31.91 → **55.49** | 20.2% → **0.3%** | 15.91 → **7.17 ms** | 53% less |
 
-Lab records physical disk read and write speeds and average response times alongside memory and paging. For a slow frame in a ten-second window it checks the nearest in-focus sensor sample within 1.1 seconds. Overlap is a clue, never proof of a cause. Windows may decline frame tracing while sensors still work.
+**What the numbers mean.** With SAQR on, the test game's worst frames improved sharply and missed frames dropped to near zero, while the background jobs still finished but did less work in the same time.
 
+**What to keep in mind:**
 
-Open **Studio > Lab**. Automatic recording is on by default. Focus a game configured by exact path in games.txt, including Wuthering Waves on this laptop. Auto, Gaming and Games only can record. Manual Gaming by itself never starts recording a desktop app. Pause, switch to Work, exit the game or disable auto recording to finish. The switch is saved in game-recording.txt next to the tray app. Manual timed tests take precedence when armed. A new automatic recording can start after a manual test ends. No overlay, game injection, screenshots, keystrokes, LLM or network calls are needed.
+- The test game is synthetic. **SAQR has not yet been measured on a real game.** v0.38 adds frame-based measurements in Studio.
+- The background jobs are deliberately slowed, so the reduced background throughput is the expected cost, not a side effect to hide.
+- The machine ran slower overall that afternoon than in an earlier morning run, so compare off and on **within a row**, not across rows.
+- Raw benchmark files are kept by the maintainer and are not in this repository.
 
-On Windows, the recording process needs trace access. If you just joined Performance Log Users, sign out of Windows and sign back in once. Group membership alone cannot guarantee a successful capture. A denied trace leaves system readings and a status message. Missing values are never filled using estimated FPS. The separate Lab process can wake a discrete GPU. There is no automatic change to game or display settings.
+### Controller cost
 
-The overview links to Lab during play. Read **Average FPS** for overall pace. The **1% low** converts the average time of the slowest 1% of intervals to FPS. **0.1% low** uses the slowest 0.1%. Both round the number of intervals up and need at least 100 and 1,000 intervals respectively. The app row includes dropped presents. On screen uses available positive display-change intervals on non-dropped presents. The longest frames are paired with nearby focused system readings within 1.1 seconds. These can suggest what to investigate but do not prove why a game slowed down.
+| What | Measured | Target | Result |
+| --- | --- | --- | --- |
+| Idle cost (60 s sample, Studio closed) | 0.059% of machine CPU, 13.3 MiB working set (3.9 MiB private) | < 0.05% CPU, < 10 MiB | Missed slightly |
+| Listing 575 processes | 8–13 ms in Windows (~0.1 ms in SAQR), every other second and only at ≥ 45% CPU or while regulating | 3 ms | Not achievable with this Windows API |
+| One million Auto decisions | 151–367 ms total | — | — |
 
-Each automatic session creates a local captures/game-* folder until you delete it. Open it from Lab using **Open timeline files**. Lab lists the ten newest reports. You can find older ones in the captures folder. The automatic recorder streams frame data into memory and writes these summaries:
+## What did not work
 
-- seconds.csv and windows.csv contain one-second and ten-second buckets with samples. Elapsed time and UTC Unix milliseconds refer to the start of each bucket. The slowest frame's worst_at_ms is relative to the recording start. Read the last full bucket during play and session.csv after exit for totals. A short final bucket can be partial.
-- moments.csv lists the slowest app interval from each ten-second window with its UTC timestamp, system readings and priority changes. summary.txt highlights the three longest. sensors.csv has the approximately one-second CPU, GPU, RAM, paging and SAQR timeline. Page reads can include mapped files. Missing samples stay blank.
-- Timing uses the Windows performance counter anchored to UTC at recording start. Focus is sampled every 250 ms. Quick focus changes can be missed. Longer switches leave gaps. The recorder excludes intervals crossing a detected return to the game and uses the busiest swap chain in each ten-second window. A capture ends after four hours and can restart if still playing. The frame parser caps each recording at four million input rows. A limit or error can leave partial windows.
-- To replay a simple PresentMon v1 CSV with TimeInSeconds, run **.\saqr-lab.exe timeline .\frames.csv 1234 .\new-report** with the game process ID and a new output folder. Replays have relative time only. The live game recorder expects a controller-owned input pipe and stops when it closes.
+We are keeping the failures in the open because they explain the design:
 
-See the [0.30 verification notes](bench/V030.md).
+- **Lowering priority alone hurt heavy load.** In the v0.37.1 heavy test, setting background threads to *Below Normal* made the game's 1% low worse (54.3 → 49.7 at 8 jobs; 54.2 → 39.8 at 12 jobs) and raised the game's own compute time, because Windows moved game threads onto the slower efficiency cores.
+- **A lever test isolated the cause.** With 12 background jobs, no change gave a 55.8 1% low and 11.40 ms game compute; priority alone gave 54.4 and 12.21 ms; **placing background threads on the efficiency cores gave 57.9 and 6.63 ms**. v0.37.2 therefore uses efficiency-core placement while gaming and keeps Below Normal only as SAQR's marker that it changed a thread.
+- **No gain when the game already held 60 FPS.** The v0.37.1 paired run showed no frame-rate improvement at light load, because the test game was already at 60 FPS and there was nothing to recover. v0.37.2 stopped treating a game's core count as a signal, and v0.38 will judge by actual frames.
+- **EcoQoS on top added no benefit** and is not used.
 
-## Priority changes
+## Features
 
-Studio separates finished work, changes made elsewhere and outstanding changes. New game records include these counts. Older incomplete records stay marked as incomplete. A failed handle check stays pending.
+### Gaming and background workloads
 
-## Early memory warning
+- **Auto mode** reads the situation and applies different limits for gaming, coding, creative work, everyday use, reading and being away. Decisions are fixed rules. When slowing background work fails to give the foreground app more processor time three times in a row, Auto waits for a higher load before trying again.
+- **Game detection without a list.** Engine files next to the program, or a full-screen program inside a Steam or Epic library, count as a game for observation. Explicit `games.txt` entries enable the full policy and automatic recording.
+- **Efficiency-core placement while gaming.** On hybrid CPUs, slowed threads are placed on efficiency cores via `SetThreadSelectedCpuSets`. Restore, focus change and crash recovery clear the placement. Threads that chose their own core affinity are left alone.
+- **Fast recognition.** A new foreground window is checked every second for 10 seconds, so a game that goes fullscreen shortly after taking focus is recognised quickly (before v0.37.2 this could take up to 15 seconds).
+- **Background advisor.** A background program that keeps using the processor while the PC is busy gets one question on Home. **Allow** adds its exact path to `workers.txt` and `desktop.txt` (both saved or neither). **Not now** hides it for 30 days. Games are never suggested and Allow refuses anything that looks like a game.
+- **Crash recovery.** Before lowering anything, SAQR writes the exact threads to `saqr-lowered.txt`. After a crash or forced kill, the next start restores those threads and logs it in Activity. If the file cannot be saved, nothing is lowered.
 
-SAQR watches available RAM and memory promised by Windows separately. Three consecutive windows of at least five seconds must all exceed or meet 1.5 GiB/minute and project a warning within a minute at the slowest recent rate. A warning can start a read-only review with a ten-minute cooldown. Missing data or a changed Windows limit resets the forecast.
+### Memory
 
-## App memory history
+- **Early warning** when available RAM or Windows commit stays low, using separate forecasts for each so a warning can appear before performance drops.
+- **30-second memory check** that samples private RAM four times and flags app groups that keep growing, plus qualifying desktop apps holding ≥ 512 MiB with almost no CPU use. Low CPU use is not proof that an app is safe to close.
+- **Memory diagnosis** (Lab) records page traffic, commit, WSL and Memory Compression counters to local CSV/TXT reports.
+- **Optional relief — one click, one worker.** After four samples, SAQR may offer to trim the working set of a single approved idle desktop worker (≥ 512 MiB held, ≤ 0.3 CPU-seconds used). The offer expires in 60 seconds, re-checks the process before acting, and has a 10-minute cooldown. SAQR never trims automatically, never kills processes and never shuts down WSL.
 
-Up to six successful checks contribute to a local rolling list of growing app groups. Compare private RAM, Windows commitments and helper changes separately. Starts, exits and inaccessible processes can affect totals. The Apps tab also groups compiler and runtime memory under likely launchers. These approximate family labels never authorize a scheduling change.
+### Storage
 
-## Optional memory relief
+- **Always watching free space** on fixed local drives (C: and D: on the reference machine) once a minute, or about twice a minute below 30 GiB. Alerts on rapid loss and projects crossing 10 GiB within an hour from recent decline.
+- **Scan now** compares locations against the previous complete measurement. Growth is only shown between two complete measurements; interrupted scans never overwrite a good baseline. Only aggregates and the last cleanup result are written to `storage-report.txt` — no file lists are kept.
+- **Cleanup receipts.** Every cleanup appends what was removed, whether it stopped early, and how much space came back about a day later, to `storage-receipts.csv` (newest 64 kept).
+- **Opt-in automatic cleanup, off by default.** Only when C: has < 10 GiB free, the machine has been idle for 2 minutes, CPU is below 75%, and all four recognised cache types have a fresh complete measurement. It handles four cache types only — Node compile output, Jest transform/index files, Go build cache entries and versioned Expo Go APK downloads — requires files to be at least 14 days old by both creation and modification time, and caps each pass at 4,096 files and 1 GiB. Every file passes exclusive-handle, path, metadata and hard-link checks. Nothing is ever deleted on D:. SAQR does not empty the Recycle Bin, prune containers, remove shaders or clean project folders.
+- **Review folders** (on demand, metadata only, never deleted) inspects selected temporary build folders plus `%LOCALAPPDATA%\npm-cache` and `target\debug`. The full list of what is and is not touched is in [the manual](docs/MANUAL.md#storage).
 
-After four samples, Memory may offer a single approved desktop worker that held at least 512 MiB of private RAM throughout and used at most 0.3 CPU seconds. Only a click requests a working-set trim. The offer expires after 60 seconds. SAQR checks creation time, CPU activity, process path, session, foreground family, recent desktop activity and size again. A ten-minute cooldown follows a request. Reloading pages can cause delays. This cannot reduce committed allocations. No automatic trim, process termination or WSL shutdown.
+### Lab, history and explanations
 
-## Adaptive checks
+- **Frame recording for your games.** Automatic recording for configured games writes `seconds.csv`, `windows.csv`, `moments.csv`, `sensors.csv`, `session.csv` and `summary.txt` to a `captures/game-*` folder. Read **Average FPS**, **1% low** and **0.1% low**, dropped presents and on-screen cadence.
+- **Context around slow frames.** The slowest frames are paired with nearby focused system readings within 1.1 seconds — a clue for what to investigate, never proof of a cause.
+- **Replay existing captures.** `saqr-lab.exe timeline .\frames.csv <pid> .\new-report` replays a PresentMon v1 CSV; `saqr-lab.exe analyze` works on PresentMon output directly.
+- **Heat checks** (NVIDIA device 0, 30 s, on demand) for peak temperature, average power and reported slowdowns. No CPU temperature, fan RPM or machine-wide power is inferred, and no cooling settings are changed.
+- **Plain-language recaps and history.** Overview says what SAQR is doing and why. History keeps the latest 5 recaps and 14 daily totals in `saqr-daily.csv` — durations and counters only, no application names or process IDs.
+- **Docker and WSL inspection** reads local Docker Desktop container stats and WSL memory counters on request.
+- **Modes** — Auto, Work, Gaming, Only when a game is focused, plus Pause & restore and Resume from the tray.
 
-While Studio is open, Apps and Memory refresh process totals every eight seconds with comfortable headroom and every two seconds near pressure or during a review. History refreshes every four seconds. The controller keeps its own timer. Under 2 GiB available or at least 95% committed can bring a check forward after two minutes. Another critical check requires recovery and a ten-minute gap. Activity groups released priorities by PID. A failed priority check remains pending and surfaces the Windows reason.
+### SAQR Studio
 
-## Time in focus
+The optional dashboard is a native Rust UI built with GPUI 0.3. It shows Overview (controller state, live CPU/RAM chart), Apps, Activity (last 64 events), Memory, Storage (growth, receipts, cleanup) and Lab. Studio talks to the controller over a versioned local named pipe; both sides verify the other's path and process identity. Closing Studio leaves the controller running. The tray app works fully without Studio.
 
-Open History to see which kinds of apps were in front since SAQR started, how long the processor was busy and how much of that time background work ran at a lower priority. SAQR counts a busy interval when CPU use reaches the current profile threshold. It counts an adjustment only if it was already in effect during that interval. An adjustment can continue briefly while the processor cools down, so total adjustment time can be longer. The breakdown excludes pauses, disabled profiles, missing readings, gaps over three seconds and uncertain transitions. It measures focus, including time when you might be away. It cannot measure time saved or extra frames.
+## How it works
 
-Only six category totals and two duration counters stay in memory. Restarting SAQR resets them. Existing game recaps and daily totals still use local files. The Studio command **--time-report** prints the current counters in milliseconds followed by the plain-language summary.
+```
+┌──────────────────────┐   local named pipe    ┌──────────────────────┐
+│  saqr.exe  (tray)    │◄─────────────────────►│  saqr-studio.exe     │
+│  the controller      │                       │  optional GPUI UI    │
+└──────────┬───────────┘                       └──────────────────────┘
+           │ Win32 process & thread APIs
+           ▼
+  approved background threads ──► efficiency cores while gaming
+           │
+           ▼
+  saqr-lab.exe — optional frame / sensor / memory recorder
+```
 
-## Heat checks
+- **The controller owns every change.** Studio only reads snapshots and posts explicit commands. A single-instance mutex prevents two controllers (including the legacy C++ reference `controller.cpp`) from managing threads at once.
+- **Only exact paths are eligible.** `games.txt` lists game executables; `desktop.txt` lists work-mode workloads; `workers.txt` lists approved background workloads. Files are UTF-8, one full local path per line, no quotes, `%ENV%` variables expanded, `#` starts a comment. No wildcards.
+- **Protection around the foreground.** The foreground process, its visible ancestors and descendants, and recent foreground PIDs (120 seconds) are excluded. The Windows shell is not treated as "recently used".
+- **Sampling is adaptive.** Process lists are read every other second and only when CPU is at 45% or higher or something is already slowed. Decisions use hardware readings and whole-process CPU time; demand thresholds differ by mode and profile, and missing or stale readings clear demand rather than guess.
+- **Everything local.** Configuration and state live beside the executable: `games.txt`, `desktop.txt`, `workers.txt`, `saqr-lowered.txt`, `saqr-daily.csv`, `saqr-sessions.csv`, `storage-report.txt`, `storage-receipts.csv`, `captures\`.
 
-In Lab, select Check for 30s to record the NVIDIA GPU once per second. The latest GPU result among the ten recent reports shows the peak observed temperature, average of valid power readings and slowdowns reported by NVIDIA. Game recordings also include this check. Missing data remains unavailable. Checks can wake the GPU. The tray does not poll GPU sensors. No CPU temperature, fan RPM or laptop-wide power estimate is inferred. No cooling settings change.
+The full rules, thresholds and file formats are documented in the [operating manual](docs/MANUAL.md).
 
-## Memory check
+## Quick start
 
-Open Memory and select **Check for 30s**. The tray also starts a check when at least 80% of physical RAM is in use, under 5 GiB is available, or the Windows commit level reaches 85% for 15 seconds. The 80% threshold starts inspection early. A low-memory warning still uses the latter two criteria. Automatic checks normally wait ten minutes between starts and pause with the controller. A check already started can finish after Studio closes. The latest result lives in the tray process and is cleared when the controller restarts.
+### Requirements
 
-The check takes four private RAM readings ten seconds apart. It checks steady growth only for groups with the same visible processes, checking process IDs and creation times. It highlights the largest increase when each interval grows by at least 1 MiB and the total grows by at least 64 MiB. It also flags the largest qualifying desktop app using at least 512 MiB with at most 0.3 seconds of processor time during the check. Low CPU use does not prove an app is safe to close. Shared pages, inaccessible processes and changing groups limit coverage. WSL and Windows compression are shown separately when counters are available. Changes in Windows available RAM reflect all workloads.
+- Windows 10 or 11, x64.
+- A recent stable [Rust](https://rustup.rs/) toolchain (edition 2024; tested with Rust 1.100).
+- Visual Studio Build Tools with the **Desktop development with C++** workload (MSVC linker).
+- No administrator rights are required at runtime. Optional: membership in the built-in **Performance Log Users** group for frame tracing (sign out and back in once after joining).
 
-**Tray only** exits Studio while the controller stays active. Reopen Studio from the notification area or Start menu. SAQR never closes other apps, clears caches or shuts down containers. The separate Lab memory recording still writes a diagnostic to disk on explicit request.
+### Build and test
 
-## Plain-language recaps
+From PowerShell in the repository folder:
 
-Overview explains what SAQR is doing and why. During a game, the right side summarizes the current focus interval. When you switch away, SAQR shows the last completed game. Select Since startup for the full controller session. History shows the latest five recaps and 14 daily totals. Activity holds the detailed counts and scheduling rules.
+```powershell
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --locked --release
+```
 
-Recaps come from local measurements and fixed sentences. A low-memory period starts on a warning and ends at the next healthy reading. Missing readings never count as recovery. Time is counted once across overlapping changes, ignoring sampling gaps over 20 seconds. SAQR only confirms a full restoration when every change in the interval has a recorded reversal and none were inherited or lost. Game focus can include menus, loading or shader compilation. An Alt-Tab or pause can split a session. Older rows are retained without inventing the missing counts.
+This produces `target\release\saqr.exe` (tray controller) and `target\release\saqr-lab.exe` (optional diagnostics and frame tool). `.\build-saqr.ps1` runs the same checks and copies both beside the existing installation; exit the tray app first.
 
-## Daily history
+### Run
 
-History keeps the last 14 observed local dates in saqr-daily.csv next to the controller. The newest recorded day appears above the table. Observed time excludes gaps longer than 20 seconds. Each interval counts toward the previous sample's date and state. Game time requires a configured game in focus. Managing time requires an actual priority change still in effect. Low memory means under 5 GiB available or at least 85% committed. Durations can overlap. The peak CPU and minimum available RAM are sample extrema.
+Launch `saqr.exe` as your usual Windows user. It starts in **Auto** and lives in the notification area. Right-click the tray icon for Pause and restore, Resume, Open configuration folder and Exit and restore.
 
-The controller saves totals at day rollover, after an intervention, about once per minute and on normal exit. A crash can lose the current unsaved interval. The daily file contains no application names or process IDs. An unreadable file at startup disables history recording and is preserved for inspection. To reset history, exit the controller from the tray and rename saqr-daily.csv before relaunching.
+1. Optional — create a Startup shortcut so the controller launches when you sign in.
+2. Optional — add your game's actual foreground executable (not its launcher) to `games.txt`, for example:
 
-## Inspecting Docker and WSL
+```text
+# One full local path per line. %ENV% variables are expanded. # starts a comment.
+%ProgramFiles(x86)%\Steam\steamapps\common\Example Game\Binaries\Win64\Example-Win64-Shipping.exe
+```
 
-In Memory, select Inspect memory to read local Docker Desktop container stats and WSL memory counters. Refresh the snapshot to measure the change in available Windows RAM. Other workloads also affect this number. Container and Linux measurements overlap. This inspection uses the local Docker Desktop pipe and checks the running distributions before reading Linux counters. SAQR runs locally with fixed rules and uses no language model.
+3. Optional — add or review background workloads in `workers.txt` and work-mode apps in `desktop.txt`. The default lists cover Node, Python and Bun. Use **Open configuration folder** from the tray, edit, then relaunch the controller.
 
-## Workload recognition
+Verify the build with `.\saqr-lab.exe sensors 10` or `.\saqr-lab.exe memory 30` from the app folder.
 
-Overview shows the foreground executable category next to the scheduling state. Development, build tools, creative apps, terminal, browser and virtualization are groups inferred from exact executable names. A tool name alone cannot establish that a render or build is active. Only configured game paths activate automatic Gaming. Click CPU or RAM to switch the 90-second chart.
+### Studio (optional UI)
 
-## Choosing a mode
+Studio is a separate Cargo project using GPUI 0.3 and the same MSVC toolchain:
 
-**Auto** starts with desktop rules and switches to gaming thresholds when a configured game has focus. **Work** keeps the desktop profile even for a game. **Gaming** uses the gaming thresholds immediately for approved background workers. If no configured game has focus, Gaming keeps foreground and recent-app protection. Only a real configured game starts a game session. The tray also offers **Only when a game is focused**. Choosing a mode while paused prepares the selection for Resume. Choose Auto to hand decisions back to SAQR. Mode and session counters reset on controller restart. Closing Studio leaves the controller and its current selection running.
+```powershell
+.\studio\build.ps1
+```
 
-**What SAQR did** in Activity shows actual priority changes since controller startup. An intervention is one period when at least one thread was recorded under management. Total time is observed wall time across these periods, counted once regardless of the number of threads. A thread can be lowered more than once. Activity separates successful normal-priority restorations, threads that ended or became inaccessible, and external overrides. Changes are attributed to the current foreground context. SAQR does not claim a CPU saving or frame rate gain based on these counts.
+`studio\env.ps1` locates Visual Studio Build Tools and the Windows SDK automatically. Copy `studio\target\release\saqr-studio.exe` next to `saqr.exe`, then run `.\studio\shortcut.ps1` to create a per-user Start menu shortcut.
 
-Memory shows a warning at low RAM or high commit, and flags a drop of at least 1 GiB over a 15 to 30 second window when availability is below 8 GiB. The change is an observation. Hosts for Node, Python and Bun are inferred from executable ancestry. Memory checks do not terminate apps, force WSL to quit, or flush caches.
+> No prebuilt binaries or releases are published yet — build from source for now.
 
-## SAQR Studio
+## Privacy and safety
 
-Open **SAQR Studio** in the Start menu or select **Open SAQR Studio** from the tray. Launching the window a second time brings the existing instance forward. Choose **Start controller** if SAQR is offline. Closing Studio exits its process and keeps the tray controller running. Studio opens on demand. **Pause & restore** and work mode changes apply to the current controller session.
+- **No telemetry and no network calls.** SAQR makes no outbound connections and has no analytics, accounts or update check.
+- **No language model.** Every decision is fixed, reviewable code.
+- **No invasive hooks.** No overlays, no game injection, no screenshots, no keystroke capture.
+- **Local files only, minimal by design.** Storage scans keep aggregates, not file lists. Daily history has no app names or process IDs. Detailed Lab captures stay in `captures\` until you delete them and are separate from the small automatic history.
+- **Reversible.** No permanent CPU, registry or power settings are written. Exit and restore, or remove the executable to uninstall. `controller.cpp` is a legacy C++ reference and is not part of the Rust build.
 
-- **Overview** shows the controller state, the latest sample, and up to 90 seconds of CPU and physical RAM. The plot fills as measurements arrive. Game-only standby or pause can space samples 15 seconds apart. The right edge represents the latest sample. Managed threads are threads SAQR lowered. Tracked and busy counts refer to workers.
-- **Apps** shows adjusted PIDs and private RAM or private commit grouped by executable. Restricted processes and exits are counted separately. These readings exclude shared pages. Windows counters for WSL and memory compression can overlap other readings.
-- **Activity** keeps the last 64 events in controller memory. Focus changes can end a game session. Inspect activity after switching to Studio.
-- **Memory** flags less than 5 GiB available or at least 85% commit. Commit is the system allocation against the Windows commit limit. It is different from physical RAM. A 30-second diagnostic records paging and memory changes.
-- **Lab** arms or cancels a gaming capture, starts memory diagnostics and opens the ten most recent local summaries. An armed 60 second test runs to completion once triggered. Automatic sessions have a separate switch.
+Found a security issue? Please report it privately — see [SECURITY.md](SECURITY.md).
 
-Studio reads a versioned, length-prefixed local named pipe. Both executables check their sibling's path and process identity. A worker thread exchanges snapshots and posts explicit commands to the tray. The controller owns priority changes. The dashboard skips process walks on Overview, Activity and Lab. Minimizing suspends its sampling loop. Closing the window releases the UI process. Running without Studio requires only the tray app and the configured files, with Lab optional for diagnostics.
+## Roadmap
 
-See the [memory check benchmarks](bench/V017.md) and [recap checks](bench/V0161.md).
+SAQR's larger plan is described in [SAQR-PLAN.md](SAQR-PLAN.md). The next milestones:
 
-## Controls
+- **v0.38 — judge by frames.** Use real FPS and 1% lows recorded in Studio to decide whether tuning helped, instead of CPU share.
+- **v0.39 — harder limits.** CPU caps for background jobs, plus disk and memory priority.
+- **v0.40 — work mode and Dev Drive.** Deeper build/workload tuning and storage guidance.
+- **Later —** instant file search and storage suggestions.
 
-Look in the notification area or its hidden icons. Hover for state, number of lowered threads and available RAM. Click the icon for Pause and restore, Resume, Open configuration folder or Exit and restore. Opening the tray can take focus away from the game. The menu shows the installed version, event or fallback mode, system CPU activity over the last sample interval, committed memory against its limit, foreground updates, cached workers, restrained processes and separate process and thread scan counters. CPU displays sampling until two samples are available. Focus updates are coalesced and do not necessarily represent every window change. No telemetry leaves this laptop. The last 32 game focus intervals of at least two observed seconds or with a recorded priority change are saved beside SAQR in saqr-sessions.csv on focus loss, pause, menu entry or normal exit. Each row has a UTC Unix end time, duration, sample mean and peak CPU, minimum available memory, peak commit percent, memory pressure sample count, peak tracked and busy workers, peak number of lowered threads and regulated sample count. Initial CPU readings spanning desktop time are excluded. Blank fields mean unavailable. Alt-tab splits sessions. These are controller measurements, not frame rates. Delete the CSV with SAQR closed to clear it.
+These are proposals, not shipped features. The current release is **v0.37.2**.
 
-## Record gameplay on demand
+## Documentation
 
-Click **Record 60s on next game focus**, then switch back to a configured game within five minutes. Click again to cancel before focus. This works while paused for a baseline. One optional hidden saqr-lab.exe runs independently to completion. It writes a new folder under captures next to the program. The tray can be closed during capture. Choose Open configuration folder and look inside captures for summary.txt and sensors.csv. Detailed captures are retained until deleted and can include the game PID and executable name. They are separate from the small automatic session history.
+- [Operating manual](docs/MANUAL.md) — every feature, threshold, file format and limitation.
+- [v0.37 changes and measurements](docs/V037.md) — what changed in 0.37, benchmark tables and known debt.
+- [v0.36 audit and verification](docs/V036.md) — independent review findings and fixes.
+- [Product plan](SAQR-PLAN.md) — the longer-term vision, success criteria and open questions.
+- [Design notes](DESIGN.md) — prior art and platform references.
+- [0.38 research notes](docs/RESEARCH-0.38.md) — what production tools do and what SAQR might take from them.
 
-System CPU, target CPU as a share of the machine, available RAM, commit percent, focus and SAQR state are sampled about once per second. Missing readings are blank. Only the recorder loads the system NVIDIA library, which can wake the GPU. It requests utilization, temperature, VRAM, power and two thermal flags from NVIDIA device 0. A driver can return partial readings on this hybrid laptop. Treat isolated temperatures and flags with missing utilization as inconclusive. There is no CPU temperature sensor here. No fans or clocks are changed.
+## Contributing
 
-A timed capture tries the optional Intel [PresentMon 2.6.1 console](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1) in tools, scoped to the target PID with a unique session name and input tracking disabled. The local copy matched SHA-256 809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a and had a valid Intel signature. A denied trace produces a presentmon.log and a sensor-only summary. SAQR never requests elevation, changes privileges or takes over an existing trace session.
+Contributions are welcome — code, documentation, testing on other Windows machines and honest benchmark reports are all valuable. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
-From the app folder use **.\saqr-lab.exe sensors 10** for sensors only, **.\saqr-lab.exe capture 1234 60** for PID 1234, or **.\saqr-lab.exe analyze .\frames.csv 1234** for an existing [PresentMon v1 metrics CSV](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md). Capture length is 2 to 300 seconds. The analyzer expects simple comma-separated fields without embedded commas or newlines. It selects the target swap chain with the most valid positive MsBetweenPresents intervals. It requires 100 intervals, skips zeros and missing values, and reports application presentation cadence including dropped presents. This differs from displayed FPS. Average FPS equals 1000 divided by mean interval in ms. The 1% low uses the mean of the slowest 1% rounded up. Percentiles use nearest rank. Reject runs that lose focus or switch modes between paused and enabled. Keep the same route and conditions across repeated, alternating trials.
+If SAQR is useful to you, **a star helps other people find it** ⭐
 
-## Memory diagnosis
+## License
 
-Select **Diagnose memory for 30s** or run **.\saqr-lab.exe memory 30**. Open the configuration folder and look under captures/memory-* for summary.txt and memory.csv. This separate recorder samples available RAM, system commit and Windows performance counters, including page traffic, WSL and Memory Compression. Page input includes file-backed reads. Empty fields mean unavailable. First and last private memory snapshots group accessible processes by executable filename. A name can represent multiple installations. Changes include starts and exits. Shared memory and inaccessible processes are outside the ranking. The final section estimates the host of each Node, Python and Bun worker from its visible ancestor names. These counts overlap the main table. Exited parents, PID reuse or launcher processes can hide or misattribute ownership. The optional report stores filenames locally until deleted. It never requests process memory reads, shuts down WSL or empties working sets. No GPU or frame tracing is required.
-
-## Normal work
-
-With a readable foreground app outside gaming, work mode samples every second. Only exact paths in desktop.txt are eligible. The default paths cover Node, Python and Bun. An empty list disables work mode. The tray toggle lasts until restart. Pause applies to both profiles. The foreground process, its visible ancestors and descendants in the snapshot are excluded. Work mode also keeps up to eight recent foreground PIDs in memory for 120 seconds since last observed. Related processes with a visible chain remain excluded at each discovery during that grace period. The Windows shell is excluded from the grace list to avoid treating every Explorer-launched program as recently used. No desktop focus history is stored on disk. Game mode retains its independent policy. Sibling processes, detached builds and tasks behind terminal hosts can still be affected. A foreground PID change resets desktop demand and requests immediate restoration. There is no activity-based kill, suspension or RAM eviction. Only game focus is recorded in the automatic history.
-
-Auto uses 85% for a foreground development, build, creative or virtualization tool. Other desktop apps and manual Work use 90%. Three consecutive readings at or above the selected CPU threshold and 0.5 core for the individual worker lower eligible normal threads by one level. Two readings of at most 75% host CPU or 0.2 core for the worker release them. Work mode reuses recent worker handles for up to five seconds across short CPU dips. If the list was empty, high load can trigger another scan after two seconds. No new desktop process walk starts at low load. An inaccessible foreground or a disabled profile falls back to the inactive timer.
-
-## Game policy
-
-SAQR checks the current foreground executable on Windows focus events. A case-insensitive full path in games.txt activates observation. While both profiles are inactive it rechecks every 15 seconds, or every 1.5 seconds if hook registration fails. It samples every second during play. Switching directly between matched games keeps the session. Leaving the set, pausing or exiting normally requests immediate restoration. Unresolved restores retry every second while inactive.
-
-- **Game - observing** means no threads currently need adjustment. SAQR discovers approved worker processes on entry and every ten seconds (five under high CPU load), caching handles. A worker that starts between checks may take ten seconds to be found before sampling begins.
-- **Game - regulating** means some worker threads have been lowered. For a process to qualify, two consecutive samples must show both at least 80% system CPU busy time and at least 0.25 logical CPU of process time. This is 250 ms of CPU per second. Decisions use the whole process. A thread in that process may itself be idle.
-- Four consecutive samples at or below 65% system busy time or 0.10 CPU for that worker request restoration. Missing or stale CPU measurements clear demand. Intermediate readings preserve the current state. These initial thresholds need real workload calibration.
-- A system thread snapshot is needed on intervention and about every ten seconds while regulating. Exact worker paths, a normal priority class and the same login session are required. All game paths are excluded. Individual threads with nonstandard priority are skipped. Windows handles guard against reusing an expired thread ID. SAQR respects observed changes made by other software.
-- Below 5 GiB available RAM or at 85% system commit, the tray shows warnings. These readings alone never trigger a priority change or terminate work.
-
-The worker list includes all workloads running under the specified Node, Bun and Python executables, including builds, tests and some agent tools. They can run more slowly during play. Remove any unwanted entries before running a latency-sensitive service. This policy does not cover Docker, all Python virtual environments or applications with embedded runtimes. It does not free RAM, reserve cores, control GPU scheduling, change fan behavior or guarantee higher frame rates.
-
-## Customize
-
-Exit via the tray, edit games.txt, desktop.txt or workers.txt as UTF-8, then relaunch. Use one full local executable path per line, without quotes. Environment variables like %LOCALAPPDATA% are expanded. Lines beginning with # are ignored. Use the actual foreground game executable, not a launcher. No wildcards. An inaccessible game process cannot activate the policy. Run without administrator rights.
-
-## Recovery and removal
-
-Prefer Exit and restore. Before lowering anything, SAQR writes the exact threads to saqr-lowered.txt. After a crash or forced termination, the next start restores those threads and logs it in Activity. A thread is left alone if it ended, its ID was reused or something else changed its priority. If the file cannot be saved, SAQR lowers nothing and says so. Threads stay one step lower until SAQR starts again. No permanent CPU, registry or power settings are written. The archived v0.1 binary has a known tray menu issue. Prefer Exit and restore to disable SAQR. The original build and its sources remain in releases\0.1.0 for comparison. To roll back with SAQR closed, close Studio and restore all three executables from releases\0.35.2 to the root folder, then relaunch. To remove Studio, close it and remove saqr-studio.exe and the SAQR Studio shortcut from the per-user Start menu. To uninstall the controller, exit and remove the installed executable. Preserve the project sources.
-
-## Work mode benchmarks
-
-See [release evidence](bench/V09.md) before running any saturation tests. The Python scripts need assertions and psutil. Exit the installed controller first if it is managing work. The harness copies only the test binaries and generates temporary lists, so no actual development runtime is a test worker.
-
-## Build and verification
-
-Use Windows PowerShell from this folder. Exit the tray app before installing a build or benchmarking. The stable GNU Rust toolchain lives under D:\DevCache\rustup. Open a new terminal or run `. .\env.ps1` in an existing PowerShell window.
-
-- Studio uses GPUI 0.3 and a separate MSVC toolchain. This laptop's build environment in studio\env.ps1 uses the local MSVC, Windows SDK, FXC and Cargo cache under D:\DevCache\saqr. Run studio\build.ps1 in a fresh PowerShell session to check and build Studio. With the UI closed, copy studio\target\release\saqr-studio.exe next to SAQR.exe and run studio\shortcut.ps1 to recreate the per-user shortcut.
-- Run `.\build-saqr.ps1` for formatting, Clippy, unit tests, release build and local installation.
-- To recreate the fixture run `rustc --edition 2024 -O -C strip=symbols bench/load.rs -o bench/load.exe`, then for the archived comparison use `python -B bench/pressure.py` with psutil installed. This overwrites pressure.csv. Six seven-second bursts use up to 12 logical CPUs. Run `python -B bench/pressure_report.py` to regenerate [the report](bench/V03.md). The menu regression uses `python -B bench/menu.py`.
-- For the older v0.6 workload matrix, use **python -B bench/round.py matrix-new.csv 0.3 0.6 off 0.6 off 0.3 off 0.3 0.6** after reading the [benchmark notes](bench/V06.md). This harness can close and relaunch the installed Ready instance. Use a fresh output filename. Do not run it during play.
-- The following legacy checks use earlier releases. Run `.\build.ps1` to rebuild the C++ reference with MinGW g++.
-- Compile the disposable test worker with `g++ -O2 -static -s bench\worker.cpp -o bench\fixture.exe`.
-- Run `python -B bench\verify.py` for both controllers' override and restoration checks. Use Python with psutil and leave assertions enabled.
-- Run `python -B bench\menu.py` to test closing a temporary menu. Use `python -B bench\versions.py --reuse-baseline` for the v0.1 and v0.2 comparison and `python -B bench\latency.py --current` for a passive focus sample. Run `python -B bench\versions_report.py` to produce the comparison table. These replace versions.csv and latency.csv. The historical C++ and Rust v0.1 results are in bench/REPORT.md. The legacy compare.py and report.py scripts overwrite those historical results if run. The harness copies the binaries to an isolated temporary directory and targets only its own disposable worker. Keep a normal accessible foreground application focused so the active case stays active. See [the release comparison](bench/V02.md) and [design research](DESIGN.md).
-- Launch SAQR.exe again after testing. The installed copy and archived releases include real lists. The harness uses temporary copies with fixture-only worker lists.
-
-To evaluate real performance, keep Lenovo Auto and AC power fixed. Repeat the same in-game route with similar background work and identical graphics settings. Compare paused and enabled runs, alternating order. Check frame-time spikes and 1% lows, CPU temperature, fan noise and remaining RAM. The controlled checks do not measure actual gaming performance.
+[MIT](LICENSE) © SAQR contributors.

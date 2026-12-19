@@ -4,9 +4,9 @@
 
 ## The promise
 
-Open Wuthering Waves while your development work is running. Come back to working terminals and intact projects. Run an extended build without losing a responsive editor. Get an early warning before a drive fills up. At the end of the day, see what SAQR changed, what helped, what it cost and what still needs attention.
+Open a game while your development work is running. Come back to working terminals and intact projects. Run an extended build without losing a responsive editor. Get an early warning before a drive fills up. At the end of the day, see what SAQR changed, what helped, what it cost and what still needs attention.
 
-SAQR should make this particular laptop useful for longer. Hardware limits still apply. A quiet machine, maximum build throughput and a smooth game can compete for the same power and cooling. Choose the outcome that matters, measure the other costs and leave the machine alone when changes would add little.
+SAQR should make a workstation useful for longer. Hardware limits still apply. A quiet machine, maximum build throughput and a smooth game can compete for the same power and cooling. Choose the outcome that matters, measure the other costs and leave the machine alone when changes would add little.
 
 ## Where we are starting
 
@@ -26,7 +26,7 @@ Let users protect a workload, allow background work or prioritize completion eve
 
 ### 2. A PC that stays clean
 
-Measure space by drive, explain recent changes and distinguish disk activity from actual growth. Start with the largest repeatable sources on this laptop. Track build output, local package caches and SAQR's own files. Use supported tools for pruning. Respect active installs, open files and shared storage. Show scan coverage, last check, estimated bytes, expected redownload or rebuild and available alternatives.
+Measure space by drive, explain recent changes and distinguish disk activity from actual growth. Start with the largest repeatable sources on the reference machine. Track build output, local package caches and SAQR's own files. Use supported tools for pruning. Respect active installs, open files and shared storage. Show scan coverage, last check, estimated bytes, expected redownload or rebuild and available alternatives.
 
 - **Automatic** is opt-in for narrowly recognized disposable files. Preserve current opt-in and do not silently broaden it. Give each drive an independent reserve, cap, cooldown and stop condition.
 - **Review first** for isolated build output, package caches, backups and expensive downloads. Explicitly identify the project, last reliable use and consequence. Offer an inspection step before permanent removal.
@@ -58,9 +58,9 @@ Every temporary intervention records its purpose, original value, identity, inte
 ## How we decide that an upgrade helps
 
 1. Choose the primary outcome before tuning. Use frame times and 1% lows for games, input delay and completed builds for work, and net space retained after reuse for cleanup.
-2. Alternate enabled and paused trials on the same power mode, workload, game route and settings. Separate warm and cold starts. Begin with five paired trials and repeat noisy results. Include a sustained run after the laptop warms up.
+2. Alternate enabled and paused trials on the same power mode, workload, game route and settings. Separate warm and cold starts. Begin with five paired trials and repeat noisy results. Include a sustained run after the machine warms up.
 3. Record the cost to background tasks, energy and temperatures when sensors are available. Check pauses, failed restores, dropped samples and controller overhead. Reject a change when the advantage is within normal variation or its tradeoff violates the selected priority.
-4. Proposed idle targets for this laptop are under 0.05% total CPU and under 10 MiB private memory for the controller over 30 minutes with Studio closed. Benchmark Studio, active reviews and Lab separately. Include monitoring-disabled controls where possible.
+4. Proposed idle targets for the reference machine are under 0.05% total CPU and under 10 MiB private memory for the controller over 30 minutes with Studio closed. Benchmark Studio, active reviews and Lab separately. Include monitoring-disabled controls where possible.
 5. Publish the workload, inputs, raw results, uncertainty and recovery test with each meaningful capability. Preserve the previous working release. A small maintenance fix can ship without declaring a roadmap milestone.
 
 ## Order of delivery

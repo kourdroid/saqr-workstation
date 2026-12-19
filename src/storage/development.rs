@@ -30,6 +30,7 @@ fn direct(path: &Path) -> bool {
     })
 }
 fn checked_file(p: &Path, n: u64) -> Option<fs::File> {
+    let expected = fs::canonicalize(p).ok()?;
     let f = fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -52,9 +53,9 @@ fn checked_file(p: &Path, n: u64) -> Option<fs::File> {
         ) as usize;
         if len == 0
             || len >= path.len()
-            || !r"\\?\"
-                .encode_utf16()
-                .chain(p.as_os_str().encode_wide())
+            || !expected
+                .as_os_str()
+                .encode_wide()
                 .eq(path[..len].iter().copied())
             || GetFileInformationByHandle(h, &mut info) == 0
             || info.nNumberOfLinks != 1
@@ -358,12 +359,10 @@ pub(super) fn run(stop: &AtomicBool) -> std::io::Result<String> {
     let home = std::env::home_dir()
         .filter(|p| p.parent() == Some(Path::new(r"C:\Users")))
         .ok_or(std::io::ErrorKind::NotFound)?;
+    let local = home.join("AppData/Local");
+    let npm = local.join("npm-cache");
     let mut a = Audit::new(stop);
-    a.roots(
-        &home.join("AppData/Local"),
-        Path::new(r"D:\DevCache\npm"),
-        Path::new(r"D:\Projects\WorkstationController\target\debug"),
-    );
+    a.roots(&local, &npm, Path::new("target/debug"));
     if stop.load(Ordering::Acquire) {
         return Ok(String::new());
     }

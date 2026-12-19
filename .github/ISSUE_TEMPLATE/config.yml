@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/kourdroid/saqr-workstation/security/advisories/new
+    about: Please report security issues privately, not as public issues.
+  - name: Operating manual
+    url: https://github.com/kourdroid/saqr-workstation/blob/main/docs/MANUAL.md
+    about: Every feature, threshold, file format and limitation is documented here.

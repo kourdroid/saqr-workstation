@@ -1,1 +1,5 @@
-﻿D:\Games\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe
+﻿# One full local path per line to a game's foreground executable, without quotes.
+# Lines beginning with # are ignored. Environment variables such as %LOCALAPPDATA%
+# are expanded. Use the game's own executable, not its launcher.
+# Example:
+# C:\Games\Example Game\Binaries\Win64\Example-Win64-Shipping.exe

@@ -1,0 +1,62 @@
+name: Bug report
+description: Report something that is not working as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please do not include personal paths, usernames or documents in logs or file lists — replace them with placeholders.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure ...
+        2. Start ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SAQR version
+      placeholder: "0.37.2"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version and build, CPU (note if hybrid P/E cores), RAM, GPU. Say whether Studio or Lab was running.
+      placeholder: |
+        Windows 11 24H2 (build ...)
+        CPU: ...
+        RAM: ...
+        GPU: ...
+        Running: tray only / tray + Studio / Lab
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or local state (optional)
+      description: Relevant lines from Activity, or the local saqr-*.txt / *.csv files. Remove anything personal first.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This report does not contain personal information or a security vulnerability (see SECURITY.md).
+          required: true

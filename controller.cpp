@@ -190,7 +190,7 @@ LRESULT CALLBACK window(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     }
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int){
-    Handle singleton(CreateMutexW(nullptr,FALSE,L"Local\\MehdiWorkstationController_v1"));
+    Handle singleton(CreateMutexW(nullptr,FALSE,L"Local\\SAQR.WorkstationController.v1"));
     if(!singleton || GetLastError()==ERROR_ALREADY_EXISTS) return 1;
     WNDCLASSW wc{};wc.lpfnWndProc=window;wc.hInstance=instance;wc.lpszClassName=L"WorkstationController";
     if(!RegisterClassW(&wc)) return 2;
