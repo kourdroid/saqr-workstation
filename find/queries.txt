@@ -1,0 +1,10 @@
+cargo.toml
+.pdf
+invoice
+node_modules package.json
+saqr
+.mp4
+readme
+setup.exe
+.rs main
+config json

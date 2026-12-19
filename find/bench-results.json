@@ -1,0 +1,938 @@
+{
+  "generated_at": "2026-12-19T15:59:56+00:00",
+  "root": "D:\\",
+  "index_file_mb": 237.29,
+  "queries": [
+    "cargo.toml",
+    ".pdf",
+    "invoice",
+    "node_modules package.json",
+    "saqr",
+    ".mp4",
+    "readme",
+    "setup.exe",
+    ".rs main",
+    "config json"
+  ],
+  "runs_per_query": 50,
+  "build": null,
+  "environment": {
+    "cpu_count": 12,
+    "snapshots": {
+      "start": {
+        "memory_load_percent": 75,
+        "avail_phys_mb": 8027,
+        "total_phys_mb": 32493,
+        "avail_commit_mb": 25755,
+        "commit_limit_mb": 52973
+      },
+      "after_warm_bench": {
+        "memory_load_percent": 76,
+        "avail_phys_mb": 7720,
+        "total_phys_mb": 32493,
+        "avail_commit_mb": 25313,
+        "commit_limit_mb": 52973
+      },
+      "after_cold_start": {
+        "memory_load_percent": 72,
+        "avail_phys_mb": 8855,
+        "total_phys_mb": 32493,
+        "avail_commit_mb": 26430,
+        "commit_limit_mb": 52973
+      },
+      "after_windows_search": {
+        "memory_load_percent": 77,
+        "avail_phys_mb": 7368,
+        "total_phys_mb": 32493,
+        "avail_commit_mb": 24632,
+        "commit_limit_mb": 52973
+      },
+      "after_powershell": {
+        "memory_load_percent": 89,
+        "avail_phys_mb": 3308,
+        "total_phys_mb": 32493,
+        "avail_commit_mb": 17199,
+        "commit_limit_mb": 52973
+      },
+      "end": {
+        "memory_load_percent": 89,
+        "avail_phys_mb": 3308,
+        "total_phys_mb": 32493,
+        "avail_commit_mb": 17199,
+        "commit_limit_mb": 52973
+      }
+    }
+  },
+  "saqr_find": {
+    "warm": [
+      {
+        "query": "cargo.toml",
+        "count": 3492,
+        "p50_us": 728.3,
+        "p95_us": 975.2,
+        "min_us": 601.6,
+        "max_us": 1077.2,
+        "mean_us": 748.84
+      },
+      {
+        "query": ".pdf",
+        "count": 4943,
+        "p50_us": 881.4,
+        "p95_us": 1106.4,
+        "min_us": 729.5,
+        "max_us": 1305.4,
+        "mean_us": 898.13
+      },
+      {
+        "query": "invoice",
+        "count": 688,
+        "p50_us": 762.4,
+        "p95_us": 945.3,
+        "min_us": 644.1,
+        "max_us": 1058.0,
+        "mean_us": 770.78
+      },
+      {
+        "query": "node_modules package.json",
+        "count": 0,
+        "p50_us": 644.9,
+        "p95_us": 833.3,
+        "min_us": 555.8,
+        "max_us": 865.9,
+        "mean_us": 663.95
+      },
+      {
+        "query": "saqr",
+        "count": 866,
+        "p50_us": 794.9,
+        "p95_us": 907.6,
+        "min_us": 620.5,
+        "max_us": 1073.1,
+        "mean_us": 794.84
+      },
+      {
+        "query": ".mp4",
+        "count": 791,
+        "p50_us": 809.8,
+        "p95_us": 1171.3,
+        "min_us": 629.5,
+        "max_us": 1309.7,
+        "mean_us": 845.78
+      },
+      {
+        "query": "readme",
+        "count": 46937,
+        "p50_us": 3981.3,
+        "p95_us": 5421.5,
+        "min_us": 3358.3,
+        "max_us": 6344.8,
+        "mean_us": 4190.43
+      },
+      {
+        "query": "setup.exe",
+        "count": 13,
+        "p50_us": 679.3,
+        "p95_us": 921.4,
+        "min_us": 575.3,
+        "max_us": 965.3,
+        "mean_us": 703.58
+      },
+      {
+        "query": ".rs main",
+        "count": 647,
+        "p50_us": 914.9,
+        "p95_us": 1236.0,
+        "min_us": 714.4,
+        "max_us": 1512.5,
+        "mean_us": 938.06
+      },
+      {
+        "query": "config json",
+        "count": 7728,
+        "p50_us": 1121.2,
+        "p95_us": 1533.6,
+        "min_us": 949.3,
+        "max_us": 1695.1,
+        "mean_us": 1160.78
+      }
+    ],
+    "load_ms_in_bench_process": 345.092,
+    "cold_start": {
+      "method": "fresh process wall clock for saqr-find query (load index + first query); OS file cache warm",
+      "runs_per_query": 3,
+      "p50_ms_overall": 418.52,
+      "per_query": [
+        {
+          "query": "cargo.toml",
+          "runs": 3,
+          "p50_ms": 451.94,
+          "min_ms": 446.33,
+          "max_ms": 588.45,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": ".pdf",
+          "runs": 3,
+          "p50_ms": 401.28,
+          "min_ms": 400.5,
+          "max_ms": 478.11,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": "invoice",
+          "runs": 3,
+          "p50_ms": 393.22,
+          "min_ms": 365.4,
+          "max_ms": 518.66,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": "node_modules package.json",
+          "runs": 3,
+          "p50_ms": 387.92,
+          "min_ms": 344.9,
+          "max_ms": 397.36,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": "saqr",
+          "runs": 3,
+          "p50_ms": 370.86,
+          "min_ms": 351.79,
+          "max_ms": 425.07,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": ".mp4",
+          "runs": 3,
+          "p50_ms": 442.21,
+          "min_ms": 411.98,
+          "max_ms": 483.36,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": "readme",
+          "runs": 3,
+          "p50_ms": 311.61,
+          "min_ms": 310.38,
+          "max_ms": 389.47,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": "setup.exe",
+          "runs": 3,
+          "p50_ms": 389.53,
+          "min_ms": 316.33,
+          "max_ms": 603.12,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": ".rs main",
+          "runs": 3,
+          "p50_ms": 543.13,
+          "min_ms": 489.54,
+          "max_ms": 569.69,
+          "attempts": 3,
+          "error": null
+        },
+        {
+          "query": "config json",
+          "runs": 3,
+          "p50_ms": 577.71,
+          "min_ms": 547.61,
+          "max_ms": 739.27,
+          "attempts": 3,
+          "error": null
+        }
+      ]
+    },
+    "threading": {
+      "sequential": [
+        {
+          "query": "cargo.toml",
+          "count": 3492,
+          "p50_us": 2722.5,
+          "p95_us": 3378.6,
+          "min_us": 2300.3,
+          "max_us": 4763.4,
+          "mean_us": 2777.25
+        },
+        {
+          "query": ".pdf",
+          "count": 4943,
+          "p50_us": 2341.3,
+          "p95_us": 3016.3,
+          "min_us": 2133.6,
+          "max_us": 3258.8,
+          "mean_us": 2420.77
+        },
+        {
+          "query": "invoice",
+          "count": 688,
+          "p50_us": 1971.1,
+          "p95_us": 2603.7,
+          "min_us": 1848.1,
+          "max_us": 2824.1,
+          "mean_us": 2073.68
+        },
+        {
+          "query": "node_modules package.json",
+          "count": 0,
+          "p50_us": 1666.6,
+          "p95_us": 2630.0,
+          "min_us": 1558.7,
+          "max_us": 3182.1,
+          "mean_us": 1874.12
+        },
+        {
+          "query": "saqr",
+          "count": 866,
+          "p50_us": 2193.0,
+          "p95_us": 3218.7,
+          "min_us": 1847.1,
+          "max_us": 4043.0,
+          "mean_us": 2367.71
+        },
+        {
+          "query": ".mp4",
+          "count": 791,
+          "p50_us": 3211.2,
+          "p95_us": 4881.9,
+          "min_us": 2434.2,
+          "max_us": 7436.0,
+          "mean_us": 3468.46
+        },
+        {
+          "query": "readme",
+          "count": 46937,
+          "p50_us": 6529.3,
+          "p95_us": 8776.4,
+          "min_us": 5375.3,
+          "max_us": 14745.3,
+          "mean_us": 6868.45
+        },
+        {
+          "query": "setup.exe",
+          "count": 13,
+          "p50_us": 2851.5,
+          "p95_us": 3516.7,
+          "min_us": 2033.9,
+          "max_us": 3741.9,
+          "mean_us": 2803.17
+        },
+        {
+          "query": ".rs main",
+          "count": 647,
+          "p50_us": 3073.1,
+          "p95_us": 5346.9,
+          "min_us": 2388.8,
+          "max_us": 9023.4,
+          "mean_us": 3478.98
+        },
+        {
+          "query": "config json",
+          "count": 7728,
+          "p50_us": 3536.0,
+          "p95_us": 4198.9,
+          "min_us": 3043.9,
+          "max_us": 5219.5,
+          "mean_us": 3583.58
+        }
+      ],
+      "parallel": [
+        {
+          "query": "cargo.toml",
+          "count": 3492,
+          "p50_us": 843.0,
+          "p95_us": 1332.0,
+          "min_us": 646.6,
+          "max_us": 1539.0,
+          "mean_us": 907.7
+        },
+        {
+          "query": ".pdf",
+          "count": 4943,
+          "p50_us": 1882.1,
+          "p95_us": 5228.8,
+          "min_us": 765.9,
+          "max_us": 6497.8,
+          "mean_us": 2383.38
+        },
+        {
+          "query": "invoice",
+          "count": 688,
+          "p50_us": 2351.9,
+          "p95_us": 4762.0,
+          "min_us": 1300.1,
+          "max_us": 5957.3,
+          "mean_us": 2648.33
+        },
+        {
+          "query": "node_modules package.json",
+          "count": 0,
+          "p50_us": 1663.2,
+          "p95_us": 4047.1,
+          "min_us": 1058.0,
+          "max_us": 8940.8,
+          "mean_us": 2084.14
+        },
+        {
+          "query": "saqr",
+          "count": 866,
+          "p50_us": 1902.4,
+          "p95_us": 4067.0,
+          "min_us": 1152.5,
+          "max_us": 4260.3,
+          "mean_us": 2053.12
+        },
+        {
+          "query": ".mp4",
+          "count": 791,
+          "p50_us": 1847.6,
+          "p95_us": 4206.6,
+          "min_us": 1027.3,
+          "max_us": 5606.6,
+          "mean_us": 2156.95
+        },
+        {
+          "query": "readme",
+          "count": 46937,
+          "p50_us": 5934.9,
+          "p95_us": 7939.0,
+          "min_us": 4609.9,
+          "max_us": 8375.3,
+          "mean_us": 6041.5
+        },
+        {
+          "query": "setup.exe",
+          "count": 13,
+          "p50_us": 1255.6,
+          "p95_us": 1978.2,
+          "min_us": 807.9,
+          "max_us": 2412.2,
+          "mean_us": 1281.38
+        },
+        {
+          "query": ".rs main",
+          "count": 647,
+          "p50_us": 1488.8,
+          "p95_us": 1989.2,
+          "min_us": 941.5,
+          "max_us": 2234.3,
+          "mean_us": 1452.36
+        },
+        {
+          "query": "config json",
+          "count": 7728,
+          "p50_us": 1831.0,
+          "p95_us": 2906.2,
+          "min_us": 1212.6,
+          "max_us": 3154.7,
+          "mean_us": 1920.77
+        }
+      ],
+      "rows": [
+        {
+          "query": "cargo.toml",
+          "sequential_p50_us": 2722.5,
+          "parallel_p50_us": 843.0,
+          "auto_p50_us": 728.3,
+          "sequential_p95_us": 3378.6,
+          "parallel_p95_us": 1332.0,
+          "auto_p95_us": 975.2
+        },
+        {
+          "query": ".pdf",
+          "sequential_p50_us": 2341.3,
+          "parallel_p50_us": 1882.1,
+          "auto_p50_us": 881.4,
+          "sequential_p95_us": 3016.3,
+          "parallel_p95_us": 5228.8,
+          "auto_p95_us": 1106.4
+        },
+        {
+          "query": "invoice",
+          "sequential_p50_us": 1971.1,
+          "parallel_p50_us": 2351.9,
+          "auto_p50_us": 762.4,
+          "sequential_p95_us": 2603.7,
+          "parallel_p95_us": 4762.0,
+          "auto_p95_us": 945.3
+        },
+        {
+          "query": "node_modules package.json",
+          "sequential_p50_us": 1666.6,
+          "parallel_p50_us": 1663.2,
+          "auto_p50_us": 644.9,
+          "sequential_p95_us": 2630.0,
+          "parallel_p95_us": 4047.1,
+          "auto_p95_us": 833.3
+        },
+        {
+          "query": "saqr",
+          "sequential_p50_us": 2193.0,
+          "parallel_p50_us": 1902.4,
+          "auto_p50_us": 794.9,
+          "sequential_p95_us": 3218.7,
+          "parallel_p95_us": 4067.0,
+          "auto_p95_us": 907.6
+        },
+        {
+          "query": ".mp4",
+          "sequential_p50_us": 3211.2,
+          "parallel_p50_us": 1847.6,
+          "auto_p50_us": 809.8,
+          "sequential_p95_us": 4881.9,
+          "parallel_p95_us": 4206.6,
+          "auto_p95_us": 1171.3
+        },
+        {
+          "query": "readme",
+          "sequential_p50_us": 6529.3,
+          "parallel_p50_us": 5934.9,
+          "auto_p50_us": 3981.3,
+          "sequential_p95_us": 8776.4,
+          "parallel_p95_us": 7939.0,
+          "auto_p95_us": 5421.5
+        },
+        {
+          "query": "setup.exe",
+          "sequential_p50_us": 2851.5,
+          "parallel_p50_us": 1255.6,
+          "auto_p50_us": 679.3,
+          "sequential_p95_us": 3516.7,
+          "parallel_p95_us": 1978.2,
+          "auto_p95_us": 921.4
+        },
+        {
+          "query": ".rs main",
+          "sequential_p50_us": 3073.1,
+          "parallel_p50_us": 1488.8,
+          "auto_p50_us": 914.9,
+          "sequential_p95_us": 5346.9,
+          "parallel_p95_us": 1989.2,
+          "auto_p95_us": 1236.0
+        },
+        {
+          "query": "config json",
+          "sequential_p50_us": 3536.0,
+          "parallel_p50_us": 1831.0,
+          "auto_p50_us": 1121.2,
+          "sequential_p95_us": 4198.9,
+          "parallel_p95_us": 2906.2,
+          "auto_p95_us": 1533.6
+        }
+      ]
+    }
+  },
+  "powershell": [
+    {
+      "query": "cargo.toml",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*cargo.toml*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": ".pdf",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*.pdf*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": "invoice",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*invoice*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": "node_modules package.json",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*node_modules*",
+      "extra_name_terms": [
+        "package.json"
+      ],
+      "error": null
+    },
+    {
+      "query": "saqr",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*saqr*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": ".mp4",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*.mp4*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": "readme",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*readme*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": "setup.exe",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*setup.exe*",
+      "extra_name_terms": [],
+      "error": null
+    },
+    {
+      "query": ".rs main",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*main*",
+      "extra_name_terms": [
+        ".rs"
+      ],
+      "error": null
+    },
+    {
+      "query": "config json",
+      "count": null,
+      "seconds": null,
+      "display": ">120 s",
+      "timed_out": true,
+      "filter": "*config*",
+      "extra_name_terms": [
+        "json"
+      ],
+      "error": null
+    }
+  ],
+  "windows_search": [
+    {
+      "query": "cargo.toml",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%cargo.toml%'",
+      "count": 0,
+      "seconds": 0.1647967,
+      "display": "0.165 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": ".pdf",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%.pdf%'",
+      "count": 134,
+      "seconds": 0.2293927,
+      "display": "0.229 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": "invoice",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%invoice%'",
+      "count": 58,
+      "seconds": 0.205154,
+      "display": "0.205 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": "node_modules package.json",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%node_modules%' AND System.FileName LIKE '%package.json%'",
+      "count": 0,
+      "seconds": 0.2800343,
+      "display": "0.280 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": "saqr",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%saqr%'",
+      "count": 54,
+      "seconds": 0.163461,
+      "display": "0.163 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": ".mp4",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%.mp4%'",
+      "count": 626,
+      "seconds": 9.7747041,
+      "display": "9.775 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": "readme",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%readme%'",
+      "count": 941,
+      "seconds": 0.4215209,
+      "display": "0.422 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": "setup.exe",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%setup.exe%'",
+      "count": 2,
+      "seconds": 0.1647579,
+      "display": "0.165 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": ".rs main",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%.rs%' AND System.FileName LIKE '%main%'",
+      "count": 4,
+      "seconds": 0.3319411,
+      "display": "0.332 s",
+      "timed_out": false,
+      "error": null
+    },
+    {
+      "query": "config json",
+      "sql": "SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%config%' AND System.FileName LIKE '%json%'",
+      "count": 274,
+      "seconds": 0.4242959,
+      "display": "0.424 s",
+      "timed_out": false,
+      "error": null
+    }
+  ],
+  "comparison": [
+    {
+      "query": "cargo.toml",
+      "counts": {
+        "saqr_find": 3492,
+        "powershell": null,
+        "windows_search": 0
+      },
+      "timings": {
+        "saqr_find_p50_us": 728.3,
+        "saqr_find_p95_us": 975.2,
+        "saqr_find_min_us": 601.6,
+        "saqr_find_max_us": 1077.2,
+        "saqr_find_cold_ms": 451.94,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.1647967,
+        "windows_search_display": "0.165 s"
+      }
+    },
+    {
+      "query": ".pdf",
+      "counts": {
+        "saqr_find": 4943,
+        "powershell": null,
+        "windows_search": 134
+      },
+      "timings": {
+        "saqr_find_p50_us": 881.4,
+        "saqr_find_p95_us": 1106.4,
+        "saqr_find_min_us": 729.5,
+        "saqr_find_max_us": 1305.4,
+        "saqr_find_cold_ms": 401.28,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.2293927,
+        "windows_search_display": "0.229 s"
+      }
+    },
+    {
+      "query": "invoice",
+      "counts": {
+        "saqr_find": 688,
+        "powershell": null,
+        "windows_search": 58
+      },
+      "timings": {
+        "saqr_find_p50_us": 762.4,
+        "saqr_find_p95_us": 945.3,
+        "saqr_find_min_us": 644.1,
+        "saqr_find_max_us": 1058.0,
+        "saqr_find_cold_ms": 393.22,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.205154,
+        "windows_search_display": "0.205 s"
+      }
+    },
+    {
+      "query": "node_modules package.json",
+      "counts": {
+        "saqr_find": 0,
+        "powershell": null,
+        "windows_search": 0
+      },
+      "timings": {
+        "saqr_find_p50_us": 644.9,
+        "saqr_find_p95_us": 833.3,
+        "saqr_find_min_us": 555.8,
+        "saqr_find_max_us": 865.9,
+        "saqr_find_cold_ms": 387.92,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.2800343,
+        "windows_search_display": "0.280 s"
+      }
+    },
+    {
+      "query": "saqr",
+      "counts": {
+        "saqr_find": 866,
+        "powershell": null,
+        "windows_search": 54
+      },
+      "timings": {
+        "saqr_find_p50_us": 794.9,
+        "saqr_find_p95_us": 907.6,
+        "saqr_find_min_us": 620.5,
+        "saqr_find_max_us": 1073.1,
+        "saqr_find_cold_ms": 370.86,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.163461,
+        "windows_search_display": "0.163 s"
+      }
+    },
+    {
+      "query": ".mp4",
+      "counts": {
+        "saqr_find": 791,
+        "powershell": null,
+        "windows_search": 626
+      },
+      "timings": {
+        "saqr_find_p50_us": 809.8,
+        "saqr_find_p95_us": 1171.3,
+        "saqr_find_min_us": 629.5,
+        "saqr_find_max_us": 1309.7,
+        "saqr_find_cold_ms": 442.21,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 9.7747041,
+        "windows_search_display": "9.775 s"
+      }
+    },
+    {
+      "query": "readme",
+      "counts": {
+        "saqr_find": 46937,
+        "powershell": null,
+        "windows_search": 941
+      },
+      "timings": {
+        "saqr_find_p50_us": 3981.3,
+        "saqr_find_p95_us": 5421.5,
+        "saqr_find_min_us": 3358.3,
+        "saqr_find_max_us": 6344.8,
+        "saqr_find_cold_ms": 311.61,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.4215209,
+        "windows_search_display": "0.422 s"
+      }
+    },
+    {
+      "query": "setup.exe",
+      "counts": {
+        "saqr_find": 13,
+        "powershell": null,
+        "windows_search": 2
+      },
+      "timings": {
+        "saqr_find_p50_us": 679.3,
+        "saqr_find_p95_us": 921.4,
+        "saqr_find_min_us": 575.3,
+        "saqr_find_max_us": 965.3,
+        "saqr_find_cold_ms": 389.53,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.1647579,
+        "windows_search_display": "0.165 s"
+      }
+    },
+    {
+      "query": ".rs main",
+      "counts": {
+        "saqr_find": 647,
+        "powershell": null,
+        "windows_search": 4
+      },
+      "timings": {
+        "saqr_find_p50_us": 914.9,
+        "saqr_find_p95_us": 1236.0,
+        "saqr_find_min_us": 714.4,
+        "saqr_find_max_us": 1512.5,
+        "saqr_find_cold_ms": 543.13,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.3319411,
+        "windows_search_display": "0.332 s"
+      }
+    },
+    {
+      "query": "config json",
+      "counts": {
+        "saqr_find": 7728,
+        "powershell": null,
+        "windows_search": 274
+      },
+      "timings": {
+        "saqr_find_p50_us": 1121.2,
+        "saqr_find_p95_us": 1533.6,
+        "saqr_find_min_us": 949.3,
+        "saqr_find_max_us": 1695.1,
+        "saqr_find_cold_ms": 577.71,
+        "powershell_seconds": null,
+        "powershell_display": ">120 s",
+        "windows_search_seconds": 0.4242959,
+        "windows_search_display": "0.424 s"
+      }
+    }
+  ],
+  "notes": [
+    "saqr-find counts are exact total matches in the index; warm p50 and p95 are in-RAM query latency over the configured runs, excluding index load.",
+    "saqr-find cold start is fresh-process wall clock for the query command (index load plus first query), median of the configured fresh launches per query. The OS file cache is warm; this is not a disk-cold measurement.",
+    "PowerShell single-term queries run Get-ChildItem -Path <root> -Recurse -Filter *term* -ErrorAction SilentlyContinue -Force. Multi-term queries pass the longest term to -Filter and require the remaining terms in Name via Where-Object, matching saqr-find all-terms-in-name semantics. Each query is capped at the configured timeout; timeouts are recorded as >timeout.",
+    "PowerShell -Filter uses provider wildcard semantics and can match 8.3 short-name aliases, so its counts can differ slightly from literal substring counts.",
+    "Windows Search runs SELECT System.ItemPathDisplay FROM SystemIndex WHERE System.FileName LIKE '%term%' (with AND for multiple terms) through ADODB. Windows Search only covers locations configured in Windows Search indexing options, so its counts and timings reflect indexed coverage on the tested root, not a full-drive scan.",
+    "No file names are stored in this markdown file or in bench-results.json; only counts and timings are recorded.",
+    "saqr-find warm and cold phases run first, then Windows Search and PowerShell in separate processes; system load can change between phases and is partially visible in the memory snapshots.",
+    "Environment snapshots record available physical memory and commit at phase boundaries; query timings are wall-clock measurements and include any load from other processes on the machine."
+  ]
+}

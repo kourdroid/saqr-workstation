@@ -10,7 +10,7 @@ Use GitHub's private vulnerability reporting on this repository:
 2. Select **Report a vulnerability**.
 3. Describe the issue, affected version(s), and reproduction steps or a proof of concept.
 
-If private reporting is not available, open a minimal public issue asking the maintainer for a private contact channel — without disclosing details of the vulnerability.
+If private reporting is not available, open a minimal public issue asking the maintainer for a private contact channel, without disclosing details of the vulnerability.
 
 ## What to expect
 

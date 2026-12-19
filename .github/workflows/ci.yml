@@ -36,3 +36,33 @@ jobs:
 
       - name: Release build
         run: cargo build --locked --release
+
+  find:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: find
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: find
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --release --locked
+
+      - name: Check benchmark script
+        run: python -m py_compile bench_compare.py
